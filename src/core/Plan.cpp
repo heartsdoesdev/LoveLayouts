@@ -131,7 +131,8 @@ Timeline makeTimeline(Take const& take, Analysis const& song, double songStart, 
         if ((m == Mode::Cube || m == Mode::Robot) && roll < 34) {
             out.twists.push_back({from, Twist::FlipUp});
             out.twists.push_back({to, Twist::FlipDown});
-        } else if (roll > 74) {
+        } else if (roll > 74 && m != Mode::Wave) { // a mini wave is steeper than slopes go
+
             out.twists.push_back({from, Twist::Mini});
             out.twists.push_back({to, Twist::Big});
         }

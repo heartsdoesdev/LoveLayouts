@@ -62,8 +62,8 @@ void LiveBuilder::placeOrb(Step& out, PlayerSample const& p, Tap const& tap) {
         if (height > 9 || (p.t - m_flippedSince > 1.2 && roll < 45)) orb = id::OrbBlue;
         else if (gap < 0.28) orb = id::OrbPink;
     } else if (p.y > kTall) orb = roll < 80 ? id::OrbBlack : id::OrbYellow;
-    else if (roll < 14 && gap > 0.3) orb = id::OrbBlue;
-    else if (roll < 26 && gap > 0.45 && p.t - m_airSince > 0.25 && p.y - m_lastSurface > 95) orb = id::OrbGreen;
+    else if (roll < 8 && gap > 0.3) orb = id::OrbBlue;
+    else if (roll < 16 && gap > 0.45 && p.t - m_airSince > 0.25 && p.y - m_lastSurface > 95) orb = id::OrbGreen;
     else if (gap < 0.28) orb = id::OrbPink;
     else if (gap > 0.7) orb = id::OrbRed;
     put(out, orb, x, p.y);
@@ -71,9 +71,49 @@ void LiveBuilder::placeOrb(Step& out, PlayerSample const& p, Tap const& tap) {
 
 void LiveBuilder::takeOff(float surfaceY, Mode mode) {
     m_lastSurface = surfaceY;
-    m_slabs = m_rng() % 4 == 0; // some platforms are thin
+    int const ph = phrase(m_path.empty() ? 0 : m_path.back().t);
+    m_slabs = phraseChoice(m_cfg.seed, ph, 11, 4) == 0; // whole phrases of thin platforms
     if (mode == Mode::Ball || mode == Mode::Spider) m_drop = 3 + int(m_rng() % 3);
-    else m_drop = int(m_rng() % 4) - 1 + int(std::max(0.f, surfaceY - kGround) / kCell / 4);
+    else {
+        // Climb, stay level, step down, or wander: one direction for a whole phrase.
+        int const trend = phraseChoice(m_cfg.seed, ph, 12, 4);
+        m_drop = trend == 0 ? -1 : trend == 1 ? 0 : trend == 2 ? 1 + int(m_rng() % 2) : int(m_rng() % 4) - 1;
+        m_drop += int(std::max(0.f, surfaceY - kGround) / kCell / 5);
+    }
+}
+
+// Portals use the free camera, so flying modes have no invisible floor or roof to lean on.
+// Keep them in a playable band with things you'd find in a level: pads, roofs, gravity portals.
+void LiveBuilder::steer(Step& out, PlayerSample const& p, double until) {
+    float const low = kGround + kCell * 2.5f, high = kGround + kCell * 11;
+    bool const settled = p.t - m_portalAt > 0.3 && p.t - m_lastSteer > 0.55;
+    bool const markSoon = m_mode < m_line.modes.size() && m_line.modes[m_mode].t - p.t < 0.35;
+    if (p.mode == Mode::Wave) {
+        m_roof = 0;
+        if (!settled || markSoon || until < 0.04) return;
+        // Give each flip time to carry the wave somewhere before allowing another.
+        bool const rested = p.t - m_lastSteer > 2.5;
+        if ((rested && p.y < low && p.vy < 0) || (rested && p.y > high && p.vy > 0) || p.y > high + kCell * 5 || (p.ground && !m_down && until > 0.12)) {
+            float dy = float(std::clamp(p.vy / 311.0, -1.2, 1.2)) * kPortalReach;
+            put(out, p.flipped ? id::GravityNormal : id::GravityUp, p.x + kPortalReach, std::max(p.y + dy, kGround + 40));
+            m_lastSteer = p.t;
+        }
+        return;
+    }
+    // Roof: somewhere to slide until the next click turns it around.
+    float const head = p.y + p.half;
+    if (m_roof > 0) {
+        if (head < m_roof - 14) m_roof = 0;
+        else surface(out, m_roof, -1, p.x - p.half, p.x + kCell);
+    } else if (p.vy > 0 && head > high && !p.dashing) {
+        float next = std::ceil((head + 1.5f) / kCell) * kCell;
+        if (next - head < 16) { m_slabs = false; m_roof = next; surface(out, next, -1, p.x - p.half, p.x + kCell); }
+    }
+    // Scraping along the ground is dull: a pad throws it back up.
+    if (p.ground && m_wasGround && !p.flipped && p.y < kGround + kCell && settled && !markSoon && until > 0.16 && !m_down) {
+        put(out, Put{p.mode == Mode::Ufo ? id::PadPink : id::PadYellow, p.x + 31, kGround + kHalf, 0, false, true});
+        m_lastSteer = p.t;
+    }
 }
 
 void LiveBuilder::tick(PlayerSample const& p, Step& out) {
@@ -174,7 +214,10 @@ void LiveBuilder::tick(PlayerSample const& p, Step& out) {
                 }
             }
         }
-    } else m_hasLanding = false;
+    } else {
+        m_hasLanding = false;
+        steer(out, p, until);
+    }
 
     // Nothing to click for a while? Bounce along on pads, on the beat.
     int const beat = int(std::floor((p.t - m_line.origin) / m_line.beat));

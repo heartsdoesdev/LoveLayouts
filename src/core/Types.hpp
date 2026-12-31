@@ -61,6 +61,16 @@ struct PlayerSample {
 
 struct InputEvent { double t = 0; bool down = false; };
 
+// Two-bar phrases in an A A B A pattern, so ideas come back like they do in a real song.
+// Returns 0..n-1, the same for every phrase that shares a letter within a section.
+inline int phraseChoice(uint32_t seed, int phrase, int salt, int n) {
+    constexpr int pattern[4] = {0, 0, 1, 0};
+    int const group = phrase >= 0 ? phrase / 4 : -1, part = phrase >= 0 ? pattern[phrase % 4] : 0;
+    uint32_t h = seed * 2654435761u ^ uint32_t(group * 8 + part + 64) * 2246822519u ^ uint32_t(salt) * 3266489917u;
+    h ^= h >> 15; h *= 2246822519u; h ^= h >> 13; h *= 3266489917u; h ^= h >> 16;
+    return int(h % uint32_t(n));
+}
+
 namespace id {
     constexpr int Block = 1, Spike = 8, SmallSpike = 39, Pit = 1715, Slab = 1903, Slope = 1743;
     constexpr int Saw[3] = {1707, 1706, 1705}; // small, medium, large

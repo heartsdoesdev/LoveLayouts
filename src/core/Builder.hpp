@@ -1,5 +1,6 @@
 #pragma once
 #include "Plan.hpp"
+#include <cmath>
 #include <random>
 #include <set>
 #include <utility>
@@ -27,6 +28,8 @@ private:
     bool crossed(float x, float y, float hh = 15) const;
     void placeOrb(Step& out, PlayerSample const& p, Tap const& tap);
     void press(Step& out, double t, bool down);
+    int phrase(double t) const { return int(std::floor((t - m_line.origin) / (m_line.beat * 8))); }
+    void steer(Step& out, PlayerSample const& p, double until);
     void takeOff(float surfaceY, Mode mode);
 
     Timeline m_line;
@@ -47,6 +50,7 @@ private:
     bool m_hasLanding = false;
     int m_drop = 0, m_lastBeat = -1000000;
     bool m_wasFlipped = false, m_slabs = false;
-    double m_airSince = 0, m_flippedSince = -9, m_flipPortal = -9;
+    double m_airSince = 0, m_flippedSince = -9, m_flipPortal = -9, m_lastSteer = -9;
+    float m_roof = 0;
 };
 }

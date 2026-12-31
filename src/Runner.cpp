@@ -90,6 +90,10 @@ GameObject* Runner::create(Put const& put) {
     if (put.snap) at = put.rot == 180.f ? at - offsetForKey(put.id) : at + offsetForKey(put.id);
     auto obj = m_editor->createObject(put.id, at, true);
     if (obj && put.rot != 0) obj->setRotation(put.rot);
+    // Free camera on every gamemode portal.
+    for (int m = 1; m <= 8; ++m)
+        if (put.id == id::portal(Mode(m)))
+            if (auto portal = typeinfo_cast<EffectGameObject*>(obj)) portal->m_cameraIsFreeMode = true;
     if (obj && put.flipX) obj->setFlipX(true);
     return obj;
 }
@@ -156,7 +160,7 @@ void Runner::ended() {
         m_path = m_builder->path();
         m_inputs = m_builder->inputs();
         m_live = m_builder->puts();
-        m_extra = dress(m_path, m_live, m_cfg);
+        m_extra = dress(m_path, m_live, m_line, m_cfg);
         m_builder.reset();
         for (auto const* list : {&m_live, &m_extra})
             for (auto const& put : *list)
