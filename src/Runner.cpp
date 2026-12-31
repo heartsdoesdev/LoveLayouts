@@ -24,7 +24,7 @@ static PlayerSample sample(PlayerObject* p, double t) {
 }
 
 int Runner::updatesPerFrame() const {
-    if (m_phase == Phase::Watch || m_realTime) return 1;
+    if (m_phase == Phase::Watch || (m_realTime && m_phase != Phase::Settle)) return 1;
     return std::max(1, int(Mod::get()->getSettingValue<int64_t>("build-speed")));
 }
 
@@ -47,8 +47,8 @@ void Runner::build(LevelEditorLayer* editor, Timeline line, Settings cfg, bool r
 void Runner::startBuild() {
     m_inputs.clear();
     m_path.clear();
-    m_live.clear();
-    m_extra.clear();
+    m_settler.reset();
+    m_level = {};
     m_pass = 0;
     m_report.removed = 0;
     m_report.window = 0;
@@ -68,7 +68,8 @@ void Runner::start(Phase phase) {
     m_input = m_sample = m_good = m_compared = 0;
     m_hits.clear();
     m_snag = -1;
-    m_lifted = false;
+    m_lifted = m_strayed = false;
+    m_real.clear();
     m_ending = false;
     m_ignoreDamage = m_editor->m_ignoreDamage;
     m_editor->m_ignoreDamage = false;
@@ -80,9 +81,14 @@ void Runner::start(Phase phase) {
         m_banner->setPosition(win.width / 2, win.height - 24);
         CCDirector::get()->getRunningScene()->addChild(m_banner, 500);
     }
-    banner(phase == Phase::Build ? "Building..." : phase == Phase::Check ? "Test run..." : "Watching");
+    banner(phase == Phase::Watch ? "Watching" : label(0));
     m_editor->m_editorUI->onPlaytest(nullptr);
     if (updatesPerFrame() > 1) FMODAudioEngine::sharedEngine()->stopAllMusic(true);
+}
+
+std::string Runner::label(int percent) const {
+    auto const step = m_phase == Phase::Build ? "Step 1/3: route" : m_phase == Phase::Settle ? "Step 2/3: platforms" : "Step 3/3: test run";
+    return m_try ? fmt::format("{} {}% (try {})", step, percent, m_try + 1) : fmt::format("{} {}%", step, percent);
 }
 
 void Runner::banner(std::string const& text) {
@@ -104,7 +110,15 @@ void Runner::measureHazards() {
     auto spike = size(id::Spike);
     if (spike.width > 2 && spike.width < 30) m_cfg.hit.spikeW = spike.width / 2;
     if (spike.height > 2 && spike.height < 30) m_cfg.hit.spikeH = spike.height / 2;
+    // Shapes are drawn with a thin line on each side. Only if that line is really there to stand on.
+    if (auto line = m_editor->createObject(id::Line, {0, 3000}, true)) {
+        m_thick = line->getObjectRect().size.height;
+        m_lines = line->m_objectType == GameObjectType::Solid && m_thick > .1f && m_thick < 10;
+        log::info("line: type {}, {} x {}, used {}", int(line->m_objectType), line->getObjectRect().size.width, m_thick, m_lines);
+        m_editor->removeObject(line, true);
+    }
     for (int i = 0; i < 3; ++i) if (auto s = size(id::Saw[i]); s.width > 8 && s.width < 100) m_cfg.hit.saw[i] = s.width / 2;
+    log::info("spike {} x {}, saws {} {} {}", spike.width, spike.height, m_cfg.hit.saw[0], m_cfg.hit.saw[1], m_cfg.hit.saw[2]);
 }
 
 GameObject* Runner::create(Put const& put) {
@@ -115,6 +129,9 @@ GameObject* Runner::create(Put const& put) {
             auto nudge = offsetForKey(id);
             float const turn = -CC_DEGREES_TO_RADIANS(put.rot);
             at = at + CCPoint{nudge.x * std::cos(turn) - nudge.y * std::sin(turn), nudge.x * std::sin(turn) + nudge.y * std::cos(turn)};
+        } else if (id == id::Line) { // seat it on the outer edge of its cell
+            float const up = 15 - m_thick / 2, side = 15 * put.wide - m_thick / 2;
+            at = at + (put.rot == 90 ? CCPoint{side, 0} : put.rot == 180 ? CCPoint{0, -up} : put.rot == 270 ? CCPoint{-side, 0} : CCPoint{0, up});
         }
         return m_editor->createObject(id, at, true);
     };
@@ -123,23 +140,14 @@ GameObject* Runner::create(Put const& put) {
         auto const wanted = put.base == id::Block ? GameObjectType::Solid
             : put.base == id::Slope || put.base == id::WideSlope ? GameObjectType::Slope : GameObjectType::Hazard;
         if (!obj || obj->m_objectType != wanted) {
+            if (m_odd.insert(put.id).second) log::warn("object {} has type {}, using {} instead", put.id, obj ? int(obj->m_objectType) : -1, put.base);
             if (obj) m_editor->removeObject(obj, true);
             obj = make(put.base);
         }
     }
-    if (obj && obj->m_objectID != put.id) return obj; // the plain stand-in needs none of what follows
-    if (obj && put.base == id::Block) {
-        bool const sideways = put.rot == 90 || put.rot == 270;
-        // The straight outline is only a thin line. Seat it on the outer edge of its cell, wherever this version puts it.
-        if (float const thick = obj->getObjectRect().size.height; thick < 25) {
-            float const out = 15 - thick / 2, along = 15 * put.wide - thick / 2, y = put.y + m_base;
-            obj->setPosition(put.rot == 90 ? CCPoint{put.x + along, y} : put.rot == 270 ? CCPoint{put.x - along, y}
-                : CCPoint{put.x, y + (put.rot == 180 ? -out : out)});
-            obj->m_startPosition = obj->getPosition();
-            if (!sideways && put.wide != 1) obj->updateCustomScaleX(put.wide);
-        } else if (put.wide != 1) sideways ? obj->updateCustomScaleY(put.wide) : obj->updateCustomScaleX(put.wide);
-    }
-    if (obj && put.rot != 0) obj->setRotation(put.rot);
+    if (!obj) return nullptr;
+    if (put.rot != 0) obj->setRotation(put.rot);
+    if (put.wide != 1 && !(put.id == id::Line && (put.rot == 90 || put.rot == 270))) obj->updateCustomScaleX(put.wide);
     if (obj && put.scale != 1) {
         obj->updateCustomScaleX(put.scale);
         obj->updateCustomScaleY(put.scale);
@@ -184,12 +192,23 @@ void Runner::step() {
         for (bool down : m_step.input) press(down);
         end = m_builder->end();
     } else {
+        if (m_phase == Phase::Settle && m_settler) {
+            m_now.clear();
+            m_settler->tick(p, m_now);
+            if (!m_now.empty()) place(m_now);
+        }
         for (; m_input < m_inputs.size() && m_inputs[m_input].t <= now + 1e-6; ++m_input)
             press(m_inputs[m_input].down);
         while (m_sample + 1 < m_path.size() && m_path[m_sample + 1].t <= now + 1e-6) ++m_sample;
+        if (m_phase == Phase::Settle) m_real.push_back(p);
         ++m_compared;
         if (std::abs(m_path[m_sample].y - p.y) < 12 && std::abs(m_path[m_sample].x - p.x) < 12) ++m_good;
-        else if (m_snag < 0) m_snag = now;
+        else {
+            if (!m_strayed) log::info("strays at {:.2f}s: wanted {:.0f},{:.1f} vy {:.1f} mode {} ground {}, got {:.0f},{:.1f} vy {:.1f} mode {} ground {}", now,
+                m_path[m_sample].x, m_path[m_sample].y, m_path[m_sample].vy, int(m_path[m_sample].mode), m_path[m_sample].ground, p.x, p.y, p.vy, int(p.mode), p.ground);
+            m_strayed = true;
+            if (m_snag < 0) m_snag = now;
+        }
         end = m_path.back().t;
     }
     if (now >= end) {
@@ -197,7 +216,7 @@ void Runner::step() {
         // Not from inside the physics loop.
         queueInMainThread([this] { if (m_phase != Phase::Idle && m_ending) ended(); });
     } else if (m_phase != Phase::Watch && int(now * 240) % 60 == 0) {
-        banner(fmt::format("{} {}%", m_phase == Phase::Build ? "Building" : "Test run", int(100 * now / end)));
+        banner(label(std::min(100, int(std::lround(100 * now / end)))));
     }
 }
 
@@ -205,11 +224,12 @@ void Runner::hit(PlayerObject* player) {
     if (m_hits.empty() || std::abs(m_hits.back().x - player->getPositionX()) > 4)
         m_hits.push_back({player->getPositionX(), player->getPositionY() - m_base});
     if (m_snag < 0) m_snag = std::max(0.0, m_lastTime);
-    // Only the pieces the build itself put down exist yet, so this can't be tidied away later.
-    if (m_phase == Phase::Build && !m_ending && !m_realTime && m_try + 1 < kTries) {
+    // Nothing but the route itself exists yet, so this can't be tidied away later.
+    if ((m_phase == Phase::Build || m_phase == Phase::Settle) && !m_ending && !m_realTime && m_try + 1 < kTries) {
         m_ending = true;
         queueInMainThread([this] {
-            if (m_phase != Phase::Build || !m_ending) return;
+            if ((m_phase != Phase::Build && m_phase != Phase::Settle) || !m_ending) return;
+            note("died");
             stop();
             for (auto& obj : m_temp) m_editor->removeObject(obj, true);
             m_temp.clear();
@@ -236,42 +256,63 @@ void Runner::stop() {
 }
 
 void Runner::place(std::vector<Put> pieces) {
-    restyle(pieces, m_cfg, true);
+    // Still nothing after half the tries? Then don't trust the thin lines to stand on.
+    restyle(pieces, m_cfg, m_lines && m_try < kTries / 2);
     for (auto const& p : pieces) if (auto obj = create(p)) m_objects.push_back({p, obj});
+}
+
+void Runner::note(char const* what) {
+    log::info("try {} phase {} pass {}: {}, match {:.1f}%, {} hits, snag {:.2f}s, {} objects", m_try + 1, int(m_phase), m_pass, what,
+        m_compared ? 100.0 * m_good / m_compared : 100.0, m_hits.size(), m_snag, m_objects.size());
+    for (size_t i = 0; i < std::min<size_t>(m_hits.size(), 3); ++i) {
+        std::string around;
+        for (auto const& o : m_objects) if (std::abs(o.put.x - m_hits[i].x) < 50 && std::abs(o.put.y - m_hits[i].y) < 50)
+            around += fmt::format(" {}@{:.0f},{:.0f}/{:.0f}", o.put.id, o.put.x, o.put.y, o.put.rot);
+        log::info("  hit at {:.1f},{:.1f} near{}", m_hits[i].x, m_hits[i].y, around);
+    }
 }
 
 void Runner::ended() {
     stop();
     if (m_phase == Phase::Watch) return finish(false);
+    note("ended");
 
     if (m_phase == Phase::Build) {
-        // Swap everything placed mid-run for clean copies, plus corridors and spikes.
+        // Swap everything placed mid-run for clean platforms, and see how the taps really play on those.
         for (auto& obj : m_temp) m_editor->removeObject(obj, true);
         m_temp.clear();
         m_path = m_builder->path();
         m_inputs = m_builder->inputs();
-        auto made = dress(m_path, m_builder->puts(), m_inputs, m_line, m_cfg);
-        m_live = std::move(made.fixed);
-        m_extra = std::move(made.pieces);
-        if (auto& w = made.windows; !w.empty()) {
+        m_level = lay(m_path, m_builder->puts(), m_inputs, m_line, m_cfg);
+        m_builder.reset();
+        m_settler.emplace(m_path, m_level);
+        return start(Phase::Settle);
+    }
+
+    if (m_phase == Phase::Settle) {
+        double const match = m_compared ? 100.0 * m_good / m_compared : 0;
+        // Any run that survives is a level, but the first few tries hold out for the one that was planned.
+        if ((!m_hits.empty() || (match < 97 && m_try < 3)) && retry()) return;
+        m_settler.reset();
+        m_fixed = m_objects.size();
+        if (m_real.size() > 10) m_path = std::move(m_real);
+        dress(m_path, m_level, m_inputs, m_line, m_cfg);
+        if (auto& w = m_level.windows; !w.empty()) {
             std::nth_element(w.begin(), w.begin() + ptrdiff_t(w.size() / 2), w.end());
             m_report.window = w[w.size() / 2] * 1000.0 / 240;
         }
-        m_builder.reset();
-        place(m_live);
-        m_fixed = m_objects.size();
-        place(m_extra);
+        place(m_level.pieces);
         return start(Phase::Check);
     }
 
     m_report.match = m_compared ? 100.0 * m_good / m_compared : 0;
     // First move whatever got in the way back a little. Only drop it if that didn't help.
     bool const drop = m_pass >= 2;
-    if (size_t const moved = m_hits.empty() || m_pass >= 4 ? 0 : relax(m_extra, m_hits, drop)) {
+    if (size_t const moved = m_hits.empty() || m_pass >= 4 ? 0 : relax(m_level.pieces, m_hits, drop)) {
         if (drop) m_report.removed += moved;
         for (size_t i = m_fixed; i < m_objects.size(); ++i) m_editor->removeObject(m_objects[i].object, true);
         m_objects.resize(m_fixed);
-        place(m_extra);
+        place(m_level.pieces);
         ++m_pass;
         return start(Phase::Check);
     }
@@ -284,10 +325,12 @@ void Runner::finish(bool stopped) {
     m_phase = Phase::Idle;
     m_ending = false;
     if (m_banner) { m_banner->removeFromParent(); m_banner = nullptr; }
-    if (phase == Phase::Build) {
+    if (phase == Phase::Build || phase == Phase::Settle) {
         for (auto& obj : m_temp) m_editor->removeObject(obj, true);
         m_temp.clear();
         m_builder.reset();
+        for (auto& o : m_objects) m_editor->removeObject(o.object, true); // only ever half a level
+        m_objects.clear();
     } else if (phase == Phase::Check && !m_objects.empty()) {
         // One entry on the undo stack for the whole layout.
         auto all = CCArray::create();
@@ -325,6 +368,7 @@ void Runner::removeLayout() {
 }
 
 void Runner::editorClosed() {
+    m_settler.reset();
     m_phase = Phase::Idle;
     m_done = nullptr;
     m_temp.clear();

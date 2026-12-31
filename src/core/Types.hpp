@@ -92,6 +92,7 @@ namespace id {
     constexpr int Saw[3] = {1707, 1706, 1705}; // small, medium, large
     constexpr float SawRadius[3] = {12, 22, 33};
     constexpr int PadYellow = 35, PadPink = 140, PadRed = 1332;
+    constexpr int Square = 467, Line = 468; // hollow block, and a single side of one
     constexpr int OrbGreen = 1022, GravityUp = 11, Mini = 101, Big = 99;
     constexpr int OrbYellow = 36, OrbPink = 141, OrbRed = 1333, OrbBlue = 84, OrbBlack = 1330, OrbDash = 1704;
     constexpr int GravityNormal = 10;

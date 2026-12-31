@@ -3,12 +3,13 @@
 #include "core/Dressing.hpp"
 #include <Geode/Geode.hpp>
 #include <optional>
+#include <set>
 
 // Drives GD's own editor playtest: presses the recorded taps, lets the real physics
 // move the player, and builds the level around where the player actually goes.
 class Runner {
 public:
-    enum class Phase { Idle, Build, Check, Watch };
+    enum class Phase { Idle, Build, Settle, Check, Watch };
     struct Report { size_t taps = 0, objects = 0, removed = 0; double match = 0, window = 0; bool stopped = false; };
     using Done = std::function<void(Report)>;
 
@@ -44,6 +45,8 @@ private:
     void measureHazards();
     void press(bool down);
     void banner(std::string const& text);
+    std::string label(int percent) const;
+    void note(char const* what);
 
     Phase m_phase = Phase::Idle;
     LevelEditorLayer* m_editor = nullptr;
@@ -60,7 +63,13 @@ private:
     float m_base = 0; // how far this level's ground sits from where the generator thinks it is
     bool m_lifted = false;
     double m_snag = -1; // when this run first went wrong
-    std::vector<love::Put> m_live, m_extra;
+    love::Dressed m_level;
+    std::optional<love::Settler> m_settler;
+    std::vector<love::Put> m_now;
+    std::vector<love::PlayerSample> m_real; // the path as played on the finished platforms
+    std::set<int> m_odd;
+    float m_thick = 1.5f;
+    bool m_lines = true, m_strayed = false;
     Report m_report;
     Done m_done;
     double m_zero = -1, m_lastTime = -1;

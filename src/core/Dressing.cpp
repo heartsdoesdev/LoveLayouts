@@ -53,24 +53,44 @@ public:
         }
     }
 
-    Dressed run() {
+    Dressed lay() {
         if (m_path.size() < 10) return std::move(m_out);
         centrePortals();
         for (auto const& o : m_out.fixed) reserve(o);
         platforms();
         lift();
+        m_out.decks = std::move(m_decks);
+        return std::move(m_out);
+    }
+
+    void dress(Dressed& level) {
+        if (m_path.size() < 10) return;
+        m_decks = level.decks;
+        for (auto const& o : level.fixed) {
+            m_groups = std::max(m_groups, o.group);
+            if (o.id != id::Block) { reserve(o); continue; }
+            Part const p{o.id, 0, 0, o.rot, o.edges, false, o.wide};
+            occupy(looks(p, o.x, o.y));
+            for (int c = col(o.x - 50); c <= col(o.x + 50); ++c) m_solid[c].push_back({p, o.x, o.y});
+        }
+        int const last = int(m_path.size()) - 1;
+        for (auto& d : m_decks) {
+            d.from = std::min(d.from, last);
+            d.to = std::min(d.to, last);
+            for (auto [from, to] : d.jumps) jump(d, std::min(from, last), std::min(to, last));
+        }
         heights();
         gates();
         pillars();
         rails();
         scenery();
         measure();
-        return std::move(m_out);
+        level.pieces = std::move(m_out.pieces);
+        level.windows = std::move(m_out.windows);
     }
 
 private:
     struct Edge { float first = 1e9f, second = -1e9f; }; // lowest and highest the player gets in a column
-    struct Deck { bool above; float y, left, right; int from, to; bool runOff; std::vector<std::pair<int, int>> jumps; bool real = false; };
     struct Event { int at; float speed, vy; int limit; bool flying; float bend = 0; };
 
     static int col(float x) { return int(std::floor(x / kCell)); }
@@ -271,7 +291,10 @@ private:
             for (bool above : {false, true}) {
                 float const face = above ? p.y + p.half : p.y - p.half;
                 int const line = int(std::lround(face / kCell)), r = above ? line : line - 1;
-                if (std::abs(face - line * kCell) > 1.6f) continue;
+                // Holding the button lands and jumps again in a single step, so the landing itself is never on record.
+                float const up = above ? -1.f : 1.f;
+                bool const bounce = i && i + 1 < int(m_path.size()) && !p.dashing && up * (p.y - m_path[i - 1].y) <= 0 && up * (m_path[i + 1].y - p.y) > 0;
+                if (std::abs(face - line * kCell) > (bounce ? 7.f : 1.6f)) continue;
                 int hit = -1000000;
                 for (int c = col(p.x - p.half + .5f); c <= col(p.x + p.half - .5f); ++c) if (m_cells.contains({c, r})) hit = c;
                 if (hit < -999999) continue;
@@ -283,9 +306,6 @@ private:
                 }
                 d->to = i;
                 // Only counts if the player came to rest on it, not if it just flew past at that height.
-                // Holding the button lands and jumps again in a single step, which counts too.
-                float const up = above ? -1.f : 1.f;
-                bool const bounce = i && i + 1 < int(m_path.size()) && up * (p.y - m_path[i - 1].y) <= 0 && up * (m_path[i + 1].y - p.y) > 0;
                 d->real |= p.ground || bounce || (i && std::abs(p.y - m_path[i - 1].y) < .02f);
                 float edge = (hit + 1) * kCell;
                 while (m_cells.contains({int(edge / kCell), r})) edge += kCell;
@@ -302,11 +322,10 @@ private:
         for (auto& d : decks) {
             auto const &a = m_path[d.from], &b = m_path[d.to];
             float const v = tickLength(m_path[std::max(0, d.to - 1)], b);
-            bool click = false;
-            for (auto const& in : m_inputs) click |= in.down && std::abs(in.t - b.t) < 0.022;
-            // Only if that click is what took the player off it. Otherwise it simply walked off the end.
+            // Going up from it means a click, new or held. Otherwise the player simply walked off the end.
             auto const& after = m_path[std::min(d.to + 3, int(m_path.size()) - 1)];
-            click = click && (d.above ? after.y < b.y - .3f : after.y > b.y + .3f);
+            bool const upwards = d.above ? after.y < b.y - .3f : after.y > b.y + .3f;
+            bool const click = upwards;
             float pad = 0;
             for (auto const& o : m_out.fixed)
                 if ((o.id == id::PadYellow || o.id == id::PadPink || o.id == id::PadRed) && std::abs(o.x - b.x) < 45 && std::abs(o.y - d.y) < 30) pad = o.x + 15;
@@ -346,7 +365,6 @@ private:
             } else joined.push_back(d);
         }
         for (auto& d : joined) deck(d);
-        for (auto& d : joined) for (auto [from, to] : d.jumps) jump(d, from, to);
         m_decks = std::move(joined);
     }
     void deck(Deck& d) {
@@ -639,42 +657,74 @@ private:
 };
 }
 
-Dressed dress(std::vector<PlayerSample> const& path, std::vector<Put> const& live, std::vector<InputEvent> const& inputs,
+Dressed lay(std::vector<PlayerSample> const& path, std::vector<Put> const& live, std::vector<InputEvent> const& inputs,
     Timeline const& line, Settings const& cfg) {
-    return Dresser(path, live, inputs, line, cfg).run();
+    return Dresser(path, live, inputs, line, cfg).lay();
+}
+void dress(std::vector<PlayerSample> const& path, Dressed& level, std::vector<InputEvent> const& inputs,
+    Timeline const& line, Settings const& cfg) {
+    Dresser(path, {}, inputs, line, cfg).dress(level);
 }
 
-void restyle(std::vector<Put>& pieces, Settings const& cfg, bool joined) {
-    constexpr int saws[][3] = {{1707, 1706, 1705}, {188, 187, 186}, {1710, 1709, 1708}, {1736, 1735, 1734}, {98, 89, 88}};
-    auto const& saw = saws[cfg.seed % std::size(saws)];
-    std::erase_if(pieces, [&](Put const& p) { return joined && p.id == id::Block && p.edges == 0 && p.group; }); // nothing to draw
-    for (auto& p : pieces) {
-        int id = p.id;
-        float rot = p.rot;
-        for (int i = 0; i < 3; ++i) if (id == id::Saw[i]) id = saw[i];
-        if (id == id::Slope) id = 1338;
-        if (id == id::Block) {
-            id = 467;
-            if (joined) switch (p.edges) { // top 1, right 2, bottom 4, left 8; turning goes clockwise
-                case 1: id = 468; break;
-                case 2: id = 468; rot = 90; break;
-                case 4: id = 468; rot = 180; break;
-                case 8: id = 468; rot = 270; break;
-                case 9: id = 469; break;
-                case 3: id = 469; rot = 90; break;
-                case 6: id = 469; rot = 180; break;
-                case 12: id = 469; rot = 270; break;
-                case 11: id = 470; break;
-                case 7: id = 470; rot = 90; break;
-                case 14: id = 470; rot = 180; break;
-                case 13: id = 470; rot = 270; break;
-                case 10: id = 471; break;
-                case 5: id = 471; rot = 90; break;
-                default: break;
+Settler::Settler(std::vector<PlayerSample> const& plan, Dressed& level) : m_plan(plan), m_level(level) {
+    std::map<int, size_t> groups;
+    for (size_t i = 0; i < level.fixed.size(); ++i) {
+        auto const& p = level.fixed[i];
+        float const left = p.x - 15 * p.wide;
+        if (p.group) {
+            auto [it, fresh] = groups.insert({p.group, m_batches.size()});
+            if (!fresh) {
+                auto& b = m_batches[it->second];
+                b.left = std::min(b.left, left);
+                b.pieces.push_back(i);
+                continue;
             }
         }
-        if (id != p.id) { p.base = p.id; p.id = id; p.rot = rot; }
+        m_batches.push_back({left, {i}});
     }
+    for (size_t i = 0; i < level.decks.size(); ++i) for (auto& b : m_batches) { // which platform is which
+        auto const& p = level.fixed[b.pieces[0]];
+        auto const& d = level.decks[i];
+        if (p.group && b.deck < 0 && std::abs(b.left - d.left) < 1 && std::abs(p.y - (d.above ? d.y + 15 : d.y - 15)) < 1) { b.deck = int(i); break; }
+    }
+    std::stable_sort(m_batches.begin(), m_batches.end(), [](Batch const& a, Batch const& b) { return a.left < b.left; });
+}
+
+void Settler::tick(PlayerSample const& p, std::vector<Put>& out) {
+    while (m_at + 1 < m_plan.size() && m_plan[m_at + 1].t <= p.t + 1e-6) ++m_at;
+    if (m_plan.empty()) return;
+    float const off = std::clamp(p.x - m_plan[m_at].x, -60.f, 60.f);
+    for (; m_next < m_batches.size() && m_batches[m_next].left + off - p.x < 80; ++m_next) {
+        auto const& b = m_batches[m_next];
+        for (size_t i : b.pieces) { m_level.fixed[i].x += off; out.push_back(m_level.fixed[i]); }
+        if (b.deck >= 0) { m_level.decks[size_t(b.deck)].left += off; m_level.decks[size_t(b.deck)].right += off; }
+    }
+}
+
+void restyle(std::vector<Put>& pieces, Settings const& cfg, bool lines) {
+    constexpr int saws[][3] = {{1707, 1706, 1705}, {188, 187, 186}, {1710, 1709, 1708}, {1736, 1735, 1734}, {98, 89, 88}};
+    auto const& saw = saws[cfg.seed % std::size(saws)];
+    std::vector<Put> out;
+    out.reserve(pieces.size() * 3 / 2);
+    for (auto p : pieces) {
+        auto as = [&](int id, float rot) {
+            Put q = p;
+            q.base = p.id;
+            q.id = id;
+            q.rot = rot;
+            out.push_back(q);
+        };
+        if (p.id == id::Block && lines && p.group && p.edges != 15) {
+            // One line for every side that faces outwards. Blocks buried inside a shape draw nothing.
+            for (int side = 0; side < 4; ++side) if (p.edges & (1 << side)) as(id::Line, 90.f * float(side));
+        } else if (p.id == id::Block) as(id::Square, 0);
+        else if (p.id == id::Slope) as(1338, p.rot);
+        else if (p.id == id::Saw[0]) as(saw[0], p.rot);
+        else if (p.id == id::Saw[1]) as(saw[1], p.rot);
+        else if (p.id == id::Saw[2]) as(saw[2], p.rot);
+        else out.push_back(p);
+    }
+    pieces = std::move(out);
 }
 
 size_t relax(std::vector<Put>& pieces, std::vector<Point> const& hits, bool drop) {
