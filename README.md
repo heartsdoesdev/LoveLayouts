@@ -1,6 +1,6 @@
 # Love Layouts
 
-Geometry Dash 2.2091 / Geode 6.2.1, Windows. Tap a click pattern to a song and get a layout built around it.
+Geometry Dash 2.2091 / Geode 6.2.0, Windows. Tap a click pattern to a song and get a layout built around it.
 
 ## Build
 Push this folder to a GitHub repository. The Actions tab builds it, and the `.geode` file is under Artifacts on the finished run.
