@@ -50,6 +50,8 @@ struct Put {
     float rot = 0;
     bool flipX = false;
     bool snap = false; // x, y is a cell centre: seat the object in the cell the way the editor does
+    float scale = 1;
+    int base = 0; // the plain version of a restyled piece, 0 if it is one
 };
 
 struct PlayerSample {

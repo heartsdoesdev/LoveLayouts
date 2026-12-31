@@ -55,6 +55,8 @@ private:
     std::vector<love::InputEvent> m_inputs;
     std::vector<love::Point> m_hits;
     love::Rerolls m_rerolls;
+    float m_base = 0; // how far this level's ground sits from where the generator thinks it is
+    bool m_lifted = false;
     double m_snag = -1; // when this run first went wrong
     std::vector<love::Put> m_live, m_extra;
     Report m_report;

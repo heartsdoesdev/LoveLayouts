@@ -46,6 +46,9 @@ private:
     void put(Step& out, int id, float x, float y) { put(out, Put{id, x, y}); }
     void surface(Step& out, float top, float sign, float fromX, float toX);
     void replan(double t);
+    bool heldAt(double t) const;
+    // Low enough that falling any further means the bottom of the map.
+    bool sinking(PlayerSample const& p) const { return m_lifted && p.vy < 0 && p.y - p.half < kGround + kCell * 2.4f; }
     bool waveSoon(PlayerSample const& p) const;
     bool crossed(float x, float y, float hh = 15) const;
     void placeOrb(Step& out, PlayerSample const& p, Tap const& tap);
@@ -68,7 +71,7 @@ private:
     std::vector<Put> m_puts;
     std::vector<InputEvent> m_inputs;
     size_t m_tap = 0, m_mode = 0, m_speed = 0, m_twist = 0;
-    bool m_armed = false, m_down = false, m_wasGround = true, m_retried = false;
+    bool m_armed = false, m_down = false, m_wasGround = true;
     double m_release = 0, m_portalAt = -1;
     Mode m_want = Mode::Cube;
     float m_lastSurface = kGround, m_landing = 0;

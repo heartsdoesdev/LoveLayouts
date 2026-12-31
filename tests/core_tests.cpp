@@ -15,7 +15,7 @@ static int fails = 0;
 
 struct Sim {
     PlayerSample p; std::map<int, std::vector<Put>> objs; std::set<std::pair<float, float>> used;
-    bool down = false; double speed = 311.58, robotT = 0, firstHit = -1;
+    bool down = false; double speed = 311.58, robotT = 0, firstHit = -1; bool lifted = false;
     int ringHits = 0, wasted = 0, crashes = 0; std::vector<Point> hits;
     Sim() { p.y = 105; p.ground = true; }
     void add(Put o) {
@@ -84,7 +84,7 @@ struct Sim {
         float const keep = p.half; if (p.mode == Mode::Wave) p.half = keep / 3; double h = p.half; bool bad = false;
         around([&](Put& o) {
             if ((o.id == 8 && touch(o, 3, 6)) || (o.id == 39 && touch(o, 3, 3)) || (o.id == 1715 && touch(o, 5, 5))) bad = true;
-            for (int k = 0; k < 3; ++k) if (o.id == id::Saw[k] && std::hypot(std::max(0., std::abs(o.x - p.x) - h), std::max(0., std::abs(o.y - p.y) - h)) < id::SawRadius[k]) bad = true;
+            for (int k = 0; k < 3; ++k) if (o.id == id::Saw[k] && std::hypot(std::max(0., std::abs(o.x - p.x) - h), std::max(0., std::abs(o.y - p.y) - h)) < id::SawRadius[k] * o.scale) bad = true;
             float hh = o.id == 1903 ? 7 : 15;
             if (o.id == 1743 && std::abs(o.x - p.x) < 15 && std::abs(o.y - p.y) < 15) { // solid lower right, then flips
                 bool roof = o.rot == 180; float hw = std::min(float(h), 14.f), slope = o.flipX ? -1 : 1;
@@ -100,7 +100,8 @@ struct Sim {
             else if (std::abs(o.y - p.y) < hh + h - 5) bad = true;
         });
         p.half = keep;
-        if (bad || p.y > 1500) { if (firstHit < 0) firstHit = p.t; ++crashes; hits.push_back({p.x, p.y}); }
+        lifted |= p.y > 260; // from here on, the bottom of the map is out of bounds
+        if (bad || p.y > 1500 || (lifted && p.y < 90 + keep + 1)) { if (firstHit < 0) firstHit = p.t; ++crashes; hits.push_back({p.x, p.y}); }
         if (p.y < 90 + keep) { p.y = 90 + keep; p.vy = 0; p.ground = !p.flipped; }
         if (p.ground && down && p.mode == Mode::Cube) { p.vy = 603 * s; p.ground = false; }
     }
@@ -108,6 +109,26 @@ struct Sim {
 
 static Analysis song(double bpm) { Analysis a; a.bpm = bpm; a.length = 90; a.energy.assign(400, .6f); return a; }
 
+static int worstSecret = 0;
+// Longest stretch you could travel without going near the intended path.
+static int secretWay(std::vector<PlayerSample> const& path, std::vector<Put> const& live, std::vector<Put> const& extra) {
+    std::set<std::pair<int, int>> solid, lane, seen; std::map<int, std::pair<float, float>> span;
+    auto cell = [](float v) { return int(std::floor(v / 30)); };
+    for (auto* l : {&live, &extra}) for (auto& o : *l) if (o.id == 1 || o.id == 1903 || o.id == 1743 || o.id == 8 || o.id == 39 || o.id == 1715 || o.id == 1705 || o.id == 1706 || o.id == 1707) solid.insert({cell(o.x), cell(o.y)});
+    for (auto& p : path) { auto [it, fresh] = span.insert({cell(p.x), {p.y, p.y}}); it->second = {std::min(it->second.first, p.y), std::max(it->second.second, p.y)}; }
+    for (auto& [c, s] : span) for (int d = -1; d <= 1; ++d) for (int r = cell(s.first - 50); r <= cell(s.second + 50); ++r) lane.insert({c + d, r});
+    int worst = 0, a = span.begin()->first + 25, b = span.rbegin()->first - 3;
+    for (auto start : lane) for (int up : {-1, 1}) {
+        std::pair<int, int> s{start.first, start.second + up};
+        if (s.first < a || s.first > b || lane.contains(s) || solid.contains(s) || seen.contains(s) || s.second < 3) continue;
+        std::vector<std::pair<int, int>> todo{s}; seen.insert(s); int lo = s.first, hi = lo;
+        while (!todo.empty()) { auto [c, r] = todo.back(); todo.pop_back(); lo = std::min(lo, c); hi = std::max(hi, c);
+            for (auto [dc, dr] : {std::pair{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) { std::pair<int, int> n{c + dc, r + dr};
+                if (n.first < a || n.first > b || n.second < 3 || n.second > 60 || lane.contains(n) || solid.contains(n) || !seen.insert(n).second) continue; todo.push_back(n); } }
+        worst = std::max(worst, hi - lo + 1);
+    }
+    return worst;
+}
 static int retries = 0, snags = 0;
 static void run(char const* name, Mode m, std::vector<Tap> taps, double diff, bool strict = true, uint32_t seed = 1, int attempt = 0, Rerolls rerolls = {}) {
     Settings cfg; cfg.seed = seed; cfg.difficulty = diff; cfg.autoModes = m == Mode::Auto;
@@ -121,13 +142,16 @@ static void run(char const* name, Mode m, std::vector<Tap> taps, double diff, bo
     int buildHits = s.crashes;
     double snag = s.firstHit;
     auto extra = dress(b.path(), b.puts(), line, cfg);
+    { auto styled = extra; restyle(styled, b.path(), line, cfg);
+      for (size_t i = 0; i < extra.size(); ++i) CHECK((styled[i].base ? styled[i].base : styled[i].id) == extra[i].id, "restyle lost a piece"); }
     size_t removed = 0; double drift = 0; int left = 0;
     for (int pass = 0; pass < 3; ++pass) { // same objects from the start, same inputs
         Sim v; for (auto& o : b.puts()) v.add(o); for (auto& o : extra) v.add(o);
         size_t i = 0; drift = 0;
         for (auto& w : b.path()) { drift = std::max(drift, double(std::abs(w.y - v.p.y)));
             for (; i < b.inputs().size() && b.inputs()[i].t <= v.p.t + 1e-9; ++i) v.press(b.inputs()[i].down);
-            v.step(dt); }
+            v.step(dt);
+        }
         left = v.crashes; if (snag < 0) snag = v.firstHit; if (!left) break; removed += cull(extra, v.hits);
     }
     if (left && attempt < 11) { ++retries; rerolls.snag(snag); return run(name, m, taps, diff, strict, seed, attempt + 1, rerolls); }
@@ -145,7 +169,9 @@ static void run(char const* name, Mode m, std::vector<Tap> taps, double diff, bo
                 v.press(in[i].down); }
             v.step(dt); } }
     std::set<int> kinds; for (auto& o : b.puts()) kinds.insert(o.id); for (auto& o : extra) kinds.insert(o.id);
-    std::printf("%-10s skip=death %3d%%  %2zu kinds | ", name, tried ? 100 * needed / tried : 0, kinds.size());
+    int const secret = secretWay(b.path(), b.puts(), extra);
+    CHECK(secret <= 24, "%s: a way round %d blocks long", name, secret); worstSecret = std::max(worstSecret, secret);
+    std::printf("way round %2d | %-10s skip=death %3d%%  %2zu kinds | ", secret, name, tried ? 100 * needed / tried : 0, kinds.size());
     std::printf("%-6s taps %3zu orbs %3d wasted %d buildhits %d | objects %4zu + %4zu, %zu culled, drift %.2f\n", name, line.taps.size(), s.ringHits, s.wasted, buildHits, b.puts().size(), extra.size(), removed, drift);
 }
 
@@ -172,6 +198,6 @@ int main() {
         for (int i = 0; i < 120; ++i) { double d = q() % 6 == 0 ? .5 : .06; v.push_back({at, d}); at += d + .12 + (q() % 90) / 100.; }
         run("mix", Mode(s % 9), v, (s % 5) / 4., false, s); }
     CHECK(snags <= 2, "%d random patterns still had a snag", snags);
-    std::printf("%d rebuilds, %d snags\n", retries, snags);
+    std::printf("%d rebuilds, %d snags, longest way round %d\n", retries, snags, worstSecret);
     std::puts(fails ? "FAILED" : "ALL PASSED"); return fails != 0;
 }

@@ -56,10 +56,13 @@ public:
         fillGaps();
         onFootSpikes(false);
         onFootSpikes(true);
+        frameLines();
         supports();
         waves();
         structures();
         frame();
+        seal();
+        partitions();
         return std::move(m_out);
     }
 
@@ -122,10 +125,10 @@ private:
         m_out.push_back({id, c * kCell + 15, r * kCell + 15, down ? 180.f : 0.f, false, true});
         return true;
     }
-    bool saw(int size, float x, float y) {
-        float rad = id::SawRadius[size];
+    bool saw(int size, float x, float y, float scale = 1) {
+        float rad = id::SawRadius[size] * scale;
         if (!clear(x, y, rad, rad, 2, mix(9, 3)) || reserved(x, y, rad, rad)) return false;
-        m_out.push_back({id::Saw[size], x, y});
+        m_out.push_back({id::Saw[size], x, y, 0, false, false, scale});
         return true;
     }
     // Row of open space directly above the solid thing under the player.
@@ -358,7 +361,23 @@ private:
         }
     }
 
-    // Something at every turn: masses below the peaks and above the dips, saws in between.
+    // Where the lane ends on either side. Everything behind this line is out of bounds.
+    void frameLines() {
+        if (m_cols.empty()) return;
+        int const a = m_cols.begin()->first, b = m_cols.rbegin()->first;
+        float const m = mix(150, 76);
+        m_floor = wall(a, b, false, m, 3);
+        m_roof = wall(a, b, true, m, 3);
+    }
+    // The frame's row on one side of a column, or -1.
+    int frameRow(int c, bool below) const {
+        auto const& h = below ? m_floor : m_roof;
+        auto it = h.find(c);
+        if (it == h.end()) return -1;
+        return below ? std::max(kGroundRow, it->second - 1) : it->second;
+    }
+
+    // Something at every turn, joined on to the frame so there's no way round the back.
     void structures() {
         if (m_cols.empty()) return;
         int const a = m_cols.begin()->first, b = m_cols.rbegin()->first;
@@ -368,6 +387,7 @@ private:
         size_t next = 0;
         bool side = false;
         int const every = m_d < .34 ? 11 : m_d < .67 ? 8 : 6;
+        int lastBelow = a, lastAbove = a, n = 0;
         for (int c = a + 4, prev = a; c <= b - 1; ++c) {
             while (next < real.size() && real[next].c < c) ++next;
             bool peak;
@@ -378,61 +398,179 @@ private:
             if (!k) continue;
             int const gap = c - prev;
             prev = c;
-            int const kind = idea(c, 5, 8);
+            ++n;
+            // Two shapes per phrase, one for each side, and a third that drops in now and then.
+            auto kindFor = [&](bool below) { return n % 4 == 0 ? idea(c, 13, kShapes) : idea(c, below ? 5 : 9, kShapes); };
             if (k->mode == Mode::Wave && !k->surf) { if (gap > 4) floatingSaw(c - gap / 2, !peak); continue; }
-            build(c, peak, peak ? floor : roof, kind);
-            // Opposite it, usually something too, so there's a gap to go through.
-            if (roll(100) < 30 + int(40 * m_d)) build(c + roll(3) - 1, !peak, peak ? roof : floor, (kind + 3) % 8);
-            if (gap >= 5 && roll(100) < 65) floatingSaw(c - gap / 2, roll(2));
+            auto place = [&](int at, bool below) {
+                build(at, below, below ? floor : roof, kindFor(below));
+                (below ? lastBelow : lastAbove) = at;
+            };
+            place(c, peak);
+            int const other = peak ? lastAbove : lastBelow;
+            if (c - other >= every + 2 || roll(100) < 25 + int(35 * m_d)) place(c + roll(3) - 1, !peak);
+            if (gap >= 5 && roll(100) < 70) floatingSaw(c - gap / 2, roll(2));
         }
+    }
+
+    // Shapes are drawn row by row starting at the end next to the player:
+    //   # block   / \ slopes   ^ spike pointing at the player   < > spikes out of the sides
+    //   o small saw   = thin slab   . nothing
+    static constexpr int kShapes = 12;
+    static std::vector<char const*> const& drawing(int kind) {
+        static std::vector<char const*> const all[kShapes] = {
+            {"..^..", "..#..", ".###.", "#####", "#...#", "#...#"},  // table on legs
+            {"^...^", "#...#", "#...#", "#####", ".###.", "..#.."},  // two horns
+            {"^....", "#....", "##...", "###..", "####.", "#...."},  // staircase
+            {".^.^.", "#####", "..#..", "..#..", ".###.", "#####"},  // anchor
+            {"..^..", ".###.", ".#o#.", ".###.", "..#..", "..#.."},  // box with a saw inside
+            {"./#\\.", "/###\\", "\\###/", ".\\#/.", "..#..", "..#.."}, // diamond
+            {"^.^.^", "#.#.#", "#.#.#", "#...#", "#####", "..#.."},  // comb
+            {"..^..", "..#..", "#####", "..#..", "..#..", ".###."},  // cross
+            {".^...", ".##..", "..##.", ".##..", "..##.", ".##.."},  // zigzag
+            {".===.", "..#..", ".===.", "..#..", ".===.", "..#.."},  // stacked slabs
+            {"..^..", ".<#>.", "..#..", ".<#>.", "..#..", ".<#>."},  // thorny pole
+            {".^^^.", ".###.", "/###\\", "#.#.#", "#.#.#", "#...#"},  // crown
+        };
+        return all[kind];
     }
     void build(int c, bool below, std::map<int, int> const& h, int kind) {
         auto edge = h.find(c);
         if (edge == h.end()) return;
-        int const dir = below ? -1 : 1, r = below ? edge->second - 1 : edge->second;
-        if (below && r < kGroundRow + 1) return;
-        if (kind == 7) { // a lone slab with a spike, floating
-            float const y = r * kCell + 15;
-            if (clear(c * kCell + 15, y, 15, 15, 4, 4) && !m_used.contains({c, r}) && !reserved(c * kCell + 15, y, 15, 15)) {
-                m_used.insert({c, r});
-                m_out.push_back({id::Slab, c * kCell + 15, y});
-                spike(id::SmallSpike, c, r - dir, !below);
+        int const dir = below ? -1 : 1, first = below ? edge->second : edge->second - 1;
+        int const stop = frameRow(c, below);
+        bool const mirror = roll(2);
+        auto const& rows = drawing(kind);
+        std::set<int> cols; // what the last row stood on, to carry through to the frame
+        int r = first;
+        for (size_t i = 0; i < rows.size(); ++i, r += dir) {
+            if (stop >= 0 && (below ? r < stop : r > stop)) return;
+            std::set<int> here;
+            for (int k = 0; k < 5; ++k) {
+                char ch = rows[i][mirror ? 4 - k : k];
+                if (mirror) ch = ch == '/' ? '\\' : ch == '\\' ? '/' : ch == '<' ? '>' : ch == '>' ? '<' : ch;
+                int const x = c + k - 2;
+                switch (ch) {
+                    case '#': if (block(x, r)) here.insert(x); break;
+                    case '^': spike(id::Spike, x, r, !below); break;
+                    case '<': case '>': sideSpike(x, r, ch == '<'); break;
+                    case '/': case '\\': {
+                        // Upper rows of a drawing slope away from the player, lower ones back in.
+                        bool const outer = i < rows.size() / 3;
+                        if (outer) shoulder(x, r, dir, ch == '\\');
+                        else shoulder(x, r, -dir, ch == '/');
+                        break;
+                    }
+                    case 'o': saw(0, x * kCell + 15, r * kCell + 15); m_used.insert({x, r}); break;
+                    case '=': {
+                        float const y = r * kCell + 15;
+                        if (m_used.contains({x, r}) || r < kGroundRow || !clear(x * kCell + 15, y, 15, 7, 3, 3) || reserved(x * kCell + 15, y, 15, 7)) break;
+                        m_used.insert({x, r});
+                        m_blocks.insert({x, r});
+                        m_out.push_back({id::Slab, x * kCell + 15, y});
+                        here.insert(x);
+                    }
+                }
             }
-            return;
+            if (!here.empty()) cols = here;
         }
-        int const wide = kind < 2 ? 0 : kind < 5 ? 1 : 2; // pillar, block, wide block
-        int const l = c - wide / 2 - roll(2) * (wide > 0), w = l + wide;
-        for (int k = l; k <= w; ++k) if (block(k, r) && (wide == 0 || roll(100) < 60)) spike(id::Spike, k, r - dir, !below);
-        mass(l, w, r + dir, dir, wide == 0 ? 5 + roll(3) : 2 + roll(2), 2 + roll(5), kind % 2 == 1);
+        if (stop < 0 || cols.empty()) return;
+        std::set<int> const legs = cols.size() > 2 ? std::set<int>{*cols.begin(), *cols.rbegin()} : cols;
+        for (; below ? r >= stop : r <= stop; r += dir) for (int x : legs) block(x, r);
+    }
+    void sideSpike(int c, int r, bool left) {
+        if (!fits(id::Spike, c, r, mix(9, 3), mix(9, 2))) return;
+        m_used.insert({c, r});
+        m_out.push_back({id::Spike, c * kCell + 15, r * kCell + 15, left ? -90.f : 90.f, false, true});
     }
     void floatingSaw(int c, bool below) {
         auto k = at(c);
         if (!k) return;
-        int const size = roll(10) < 5 ? 0 : roll(10) < 8 ? 1 : 2;
-        float const reach = id::SawRadius[size] + mix(30, 9) + 4, x = c * kCell + 15, y = below ? k->lo - reach : k->hi + reach;
-        if (y - id::SawRadius[size] < kGround) return;
-        for (int dc = -1; dc <= 1; ++dc) for (int dr = -1; dr <= 1; ++dr) if (m_used.contains({c + dc, col(y) + dr})) return;
-        if (saw(size, x, y)) m_used.insert({c, col(y)});
+        int const pick = roll(20), size = pick < 8 ? 0 : pick < 14 ? 1 : 2;
+        float const scale = pick >= 18 ? 1.5f : 1.f, rad = id::SawRadius[size] * scale;
+        float const reach = rad + mix(30, 9) + 4, x = c * kCell + 15, y = below ? k->lo - reach : k->hi + reach;
+        if (y - rad < kGround) return;
+        int const n = int(std::ceil(rad / kCell));
+        for (int dc = -n; dc <= n; ++dc) for (int dr = -n; dr <= n; ++dr) if (m_used.contains({c + dc, col(y) + dr})) return;
+        if (saw(size, x, y, scale)) m_used.insert({c, col(y)});
     }
 
-    // Recessed rows of spikes that close the lane off behind everything else.
+    // The edge of the playable space. Always closed, but not always the same thing.
     void frame() {
-        if (m_cols.empty()) return;
-        int const a = m_cols.begin()->first, b = m_cols.rbegin()->first;
-        float const m = mix(120, 62);
-        auto floor = wall(a, b, false, m, 3), roof = wall(a, b, true, m, 3);
-        for (int c = a; c <= b; ++c) {
+        for (auto const& [c, k] : m_cols) {
             int const style = idea(c, 8, 6);
-            if (style == 0 || (m_d < .34 && style < 3)) continue; // some phrases stay open
-            auto f = floor.find(c), g = roof.find(c);
-            auto buried = [&](int r, int dir) { for (int i = 1; i <= 3; ++i) if (m_blocks.contains({c, r + i * dir})) return true; return false; };
-            if (style != 1 && f != floor.end() && f->second > kGroundRow + 1 && !buried(f->second - 1, 1)) {
-                spike(id::Pit, c, f->second - 1);
-                block(c, f->second - 2);
+            for (bool below : {true, false}) {
+                int const r = frameRow(c, below), out = below ? -1 : 1;
+                if (r < 0) continue;
+                if (!below && c < m_cols.begin()->first + 12) continue; // the run-up at the very start
+                switch (style) {
+                    case 0: spike(id::Pit, c, r, !below); break;
+                    case 1: spike(id::Spike, c, r, !below); break;
+                    case 2: if (block(c, r) && c % 2) spike(id::SmallSpike, c, r - out, !below); break;
+                    case 3:
+                        if (c % 3 == 0 && saw(1, c * kCell + 15, r * kCell + 15)) m_used.insert({c, r});
+                        else spike(id::Pit, c, r, !below);
+                        break;
+                    case 4: if (block(c, r) && c % 4 < 2) spike(id::Spike, c, r - out, !below); break;
+                    default: spike(c % 3 ? id::SmallSpike : id::Spike, c, r, !below);
+                }
+                // Whatever got in the way of that, the line itself has to hold.
+                for (int q = r; !m_used.contains({c, q}) && q >= kGroundRow && q < r + 8 && q > r - 8; q += out) {
+                    if (!clear(c * kCell + 15, q * kCell + 15, 15, 15, 3, 3)) continue;
+                    m_used.insert({c, q});
+                    m_blocks.insert({c, q});
+                    m_out.push_back({id::Block, c * kCell + 15, q * kCell + 15});
+                    break;
+                }
             }
-            if (style != 2 && g != roof.end() && at(c) && at(c)->hi > kLane - 60 && !buried(g->second, -1)) {
-                spike(id::Pit, c, g->second, true);
-                block(c, g->second + 1);
+        }
+    }
+
+    // No long open strip beside the path either: every so often something reaches in from the edge.
+    void partitions() {
+        int const most = m_d < .34 ? 12 : 9;
+        for (bool below : {true, false}) {
+            int const out = below ? -1 : 1;
+            int since = 0;
+            for (auto const& [c, k] : m_cols) {
+                int const end = frameRow(c, below);
+                if (end < 0) continue;
+                int const edge = col(below ? k.lo : k.hi);
+                int first = edge;
+                while (first != end + out && !m_used.contains({c, first}) && (below ? first > end : first < end)) first += out;
+                bool shut = std::abs(first - edge) <= 3;
+                for (int q = first; shut && q != end + out && (below ? q >= end : q <= end); q += out) shut = m_used.contains({c, q});
+                if (shut) { since = 0; continue; }
+                if (++since < most) continue;
+                float const m = mix(44, 14);
+                int r = edge;
+                while (r != end + out && (below ? r > end : r < end) && !fits(id::Block, c, r, 4, m)) r += out;
+                if (std::abs(r - edge) > 3) continue; // no good spot in this column, try the next
+                int const tip = r;
+                for (; below ? r >= end : r <= end; r += out) block(c, r);
+                spike(id::Spike, c, tip - out, !below);
+                since = 0;
+            }
+        }
+    }
+
+    // Close the space behind anything that isn't joined on, so nobody can sneak round it.
+    void seal() {
+        for (bool below : {true, false}) {
+            int since = 100;
+            for (auto const& [c, k] : m_cols) {
+                int const end = frameRow(c, below), out = below ? -1 : 1;
+                ++since;
+                if (end < 0) continue;
+                int r = col(below ? k.lo : k.hi);
+                while (r != end + out && !m_blocks.contains({c, r}) && (below ? r > end : r < end)) r += out;
+                if (!m_blocks.contains({c, r})) { since = 100; continue; } // open all the way: that's the lane itself
+                bool hollow = false;
+                for (int q = r; q != end + out; q += out) hollow |= !m_used.contains({c, q});
+                if (!hollow) { since = 0; continue; }
+                if (since < 4) continue;
+                for (int q = r; q != end + out; q += out) block(c, q);
+                since = 0;
             }
         }
     }
@@ -486,9 +624,41 @@ private:
     std::map<int, std::vector<PlayerSample>> m_path;
     std::map<int, Col> m_cols;
     std::set<Cell> m_used, m_blocks;
+    std::map<int, int> m_floor, m_roof;
     std::mt19937 m_rng;
     double m_d;
 };
+}
+
+// Same pieces, different look: each stretch of the level gets its own blocks, spikes and saws.
+void restyle(std::vector<Put>& pieces, std::vector<PlayerSample> const& path, Timeline const& line, Settings const& cfg) {
+    struct Saws { int small, medium, large; };
+    constexpr Saws saws[] = {{1707, 1706, 1705}, {98, 89, 88}, {185, 184, 183}, {188, 187, 186}, {399, 398, 397},
+        {1710, 1709, 1708}, {1736, 1735, 1734}, {680, 679, 678}, {1620, 1620, 1619}};
+    struct Spikes { int big, small, pit; };
+    constexpr Spikes spikes[] = {{8, 39, 1715}, {216, 217, 1719}, {8, 39, 135}, {216, 217, 1715}};
+    constexpr int blocks[] = {1, 467, 1210, 83, 247, 160};
+    std::vector<std::pair<float, int>> marks; // x where each four-bar stretch begins
+    for (auto const& p : path) {
+        int const part = int(std::floor((p.t - line.origin) / (line.beat * 16)));
+        if (marks.empty() || marks.back().second != part) marks.push_back({p.x, part});
+    }
+    for (auto& piece : pieces) {
+        auto it = std::upper_bound(marks.begin(), marks.end(), piece.x, [](float x, auto const& m) { return x < m.first; });
+        uint32_t const part = it == marks.begin() ? 0 : uint32_t(std::prev(it)->second + 8);
+        // Stepping through the lists by odd amounts means neighbours never match.
+        auto const& saw = saws[(cfg.seed + part * 2) % std::size(saws)];
+        auto const& spike = spikes[(cfg.seed + part) % std::size(spikes)];
+        int id = piece.id;
+        if (id == id::Saw[0]) id = saw.small;
+        else if (id == id::Saw[1]) id = saw.medium;
+        else if (id == id::Saw[2]) id = saw.large;
+        else if (id == id::Spike) id = spike.big;
+        else if (id == id::SmallSpike) id = spike.small;
+        else if (id == id::Pit) id = spike.pit;
+        else if (id == id::Block) id = blocks[(cfg.seed / 3 + part) % std::size(blocks)];
+        if (id != piece.id) { piece.base = piece.id; piece.id = id; }
+    }
 }
 
 std::vector<Put> dress(std::vector<PlayerSample> const& path, std::vector<Put> const& live, Timeline const& line, Settings const& cfg) {
@@ -499,7 +669,7 @@ size_t cull(std::vector<Put>& pieces, std::vector<Point> const& hits) {
     size_t before = pieces.size();
     std::erase_if(pieces, [&](Put const& p) {
         float reach = 34;
-        for (int i = 0; i < 3; ++i) if (p.id == id::Saw[i]) reach = id::SawRadius[i] + 19;
+        for (int i = 0; i < 3; ++i) if (p.id == id::Saw[i]) reach = id::SawRadius[i] * p.scale + 19;
         return std::any_of(hits.begin(), hits.end(), [&](Point const& h) {
             return std::abs(h.x - p.x) < reach && std::abs(h.y - p.y) < reach;
         });

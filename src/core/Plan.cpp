@@ -97,7 +97,8 @@ Timeline makeTimeline(Take const& take, Analysis const& song, double songStart, 
             }
             held /= b - a;
             double const rate = n / (b - a);
-            Mode pick = Mode::Cube;
+            Mode pick = n || last == Mode::Auto ? Mode::Cube : last; // nothing to click: nothing to change
+            if (last == Mode::Ship || last == Mode::Wave) pick = Mode::Cube;
             if (cfg.autoModes && last != Mode::Auto && n) {
                 std::vector<Mode> pool;
                 if (held > 0.3 || (longest > 0.25 && rng() % 2)) pool = {Mode::Ship, Mode::Wave, Mode::Ship, Mode::Wave, Mode::Cube};
@@ -105,7 +106,6 @@ Timeline makeTimeline(Take const& take, Analysis const& song, double songStart, 
                 else {
                     pool = {Mode::Ufo, Mode::Ufo, Mode::Ufo, Mode::Ball, Mode::Ball, Mode::Robot, Mode::Swing, Mode::Spider};
                     if (rate > 3) { pool.push_back(Mode::Wave); pool.push_back(Mode::Spider); }
-                    if (rate > 1.5) pool.push_back(Mode::Ship);
                 }
                 pick = pool[rng() % pool.size()];
                 if (pick == last) pick = pool[rng() % pool.size()];

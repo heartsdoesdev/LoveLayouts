@@ -59,15 +59,17 @@ void LiveBuilder::placeOrb(Step& out, PlayerSample const& p, Tap const& tap) {
     // Green swings the other way before turning over, so it needs room there.
     bool const room = p.t - m_airSince > 0.22 && (p.flipped ? m_lastSurface - p.y : p.y - m_lastSurface) > 95;
     bool const fancy = m_lifted && int(m_rng() % 100) < 35 + 65 * m_cfg.difficulty;
-    int orb = jump;
+    int orb = p.flipped && jump == id::OrbRed ? id::OrbYellow : jump;
+    if (p.flipped && p.y < kLane - 20) orb = id::OrbBlack; // a jump would go down, and there is no room
+    int const upside = orb;
     if (p.t - m_flippedSince < 0.4 || p.t - m_flipPortal < 0.25) {
         orb = id::OrbBlack; // only just turned over: a jump would slam back into where it came from
     } else if (!fancy) {
         if (above) orb = p.flipped ? id::OrbBlue : id::OrbBlack;
     } else if (p.flipped) {
-        if (above) orb = roll < 55 ? id::OrbBlue : jump;
+        if (above) orb = roll < 55 ? id::OrbBlue : upside;
         else if (below) orb = roll < 60 ? id::OrbBlack : room ? id::OrbGreen : id::OrbBlack;
-        else orb = roll < 38 ? id::OrbBlue : roll < 62 && room ? id::OrbGreen : roll < 76 ? id::OrbBlack : jump;
+        else orb = roll < 38 ? id::OrbBlue : roll < 62 && room ? id::OrbGreen : roll < 76 ? id::OrbBlack : upside;
     } else {
         if (above) orb = roll < 72 ? id::OrbBlack : id::OrbPink;
         else if (below) orb = roll < 34 ? id::OrbBlue : roll < 58 && room ? id::OrbGreen : jump;
@@ -103,9 +105,18 @@ void LiveBuilder::replan(double t) {
     }
 }
 
+// Will the button be down at this moment?
+bool LiveBuilder::heldAt(double t) const {
+    if (m_down && t < m_release) return true;
+    for (size_t i = m_tap; i < m_line.taps.size() && m_line.taps[i].t <= t; ++i)
+        if (t < m_line.taps[i].end()) return true;
+    return false;
+}
+
 // Solid ground is deadly to a wave, so nothing new goes down just before one starts.
 bool LiveBuilder::waveSoon(PlayerSample const& p) const {
-    if (m_want == Mode::Wave && p.mode != Mode::Wave) return true;
+    if (sinking(p)) return false; // catching a fall comes first
+    if (m_want == Mode::Wave && p.mode != Mode::Wave && p.t - m_portalAt < 0.3) return true;
     return m_mode < m_line.modes.size() && m_line.modes[m_mode].mode == Mode::Wave && m_line.modes[m_mode].t - p.t < 0.25;
 }
 
@@ -113,32 +124,37 @@ bool LiveBuilder::waveSoon(PlayerSample const& p) const {
 // Keep them in the lane with things you'd find in a level: ledges, pads, gravity portals.
 void LiveBuilder::steer(Step& out, PlayerSample const& p, double until) {
     bool const wave = p.mode == Mode::Wave;
-    float const low = kLane - kCell * (wave ? 4.5f : 2.5f), high = kLane + kCell * (wave ? 6.f : 3.5f);
+    float const low = kLane - kCell * (wave ? 4.f : 2.5f), high = kLane + kCell * (wave ? 6.f : 3.5f);
     bool const settled = p.t - m_portalAt > 0.25 && p.t - m_lastSteer > 0.55;
     bool const markSoon = m_mode < m_line.modes.size() && m_line.modes[m_mode].t - p.t < 0.3;
     if (wave) {
         m_roof = m_floor = 0;
-        if (!settled || markSoon || until < 0.04) return;
+        bool const danger = (p.y < low - 12 && p.vy < 0) || (p.y > high + kCell * 3 && p.vy > 0);
+        if (danger ? p.t - m_lastSteer < 0.22 || p.t - m_portalAt < 0.12 : !settled || markSoon || until < 0.04) return;
         // Give each flip time to carry the wave somewhere before allowing another.
         bool const rested = p.t - m_lastSteer > 1.6;
         bool const under = p.y < low && p.vy < 0, over = p.y > high && p.vy > 0;
-        if ((rested && (under || over)) || (over && p.y > high + kCell * 4) || (p.ground && !m_down && until > 0.12)) {
-            float dy = float(std::clamp(p.vy / 311.0, -1.2, 1.2)) * kPortalReach;
-            put(out, p.flipped ? id::GravityNormal : id::GravityUp, p.x + kPortalReach, std::max(p.y + dy, kGround + 40));
+        if ((rested && (under || over)) || danger || (p.ground && !m_down && until > 0.12)) {
+            // Which way up sends the wave back depends on whether it will be holding by then.
+            bool const wantUp = p.y < kLane, held = heldAt(p.t + 0.12);
+            bool const flip = wantUp != held;
+            if (flip == p.flipped) return; // the click already takes care of it
+            float dy = p.vy > 0 ? kPortalReach : -kPortalReach;
+            put(out, flip ? id::GravityUp : id::GravityNormal, p.x + kPortalReach, std::max(p.y + dy, kGround + 40));
             m_lastSteer = p.t;
         }
         return;
     }
     float const head = p.y + p.half, foot = p.y - p.half;
     if (m_roof > 0) {
-        if (head < m_roof - 14 || waveSoon(p)) m_roof = 0;
+        if (head < m_roof - 14 || head > m_roof + 12 || waveSoon(p)) m_roof = 0;
         else surface(out, m_roof, -1, p.x - p.half, p.x + kCell);
     } else if (p.vy > 0 && head > high && !p.dashing && !waveSoon(p)) {
         float next = std::ceil((head + 1.5f) / kCell) * kCell;
         if (next - head < 16) { m_slabs = false; m_roof = next; surface(out, next, -1, p.x - p.half, p.x + kCell); }
     }
     if (m_floor > 0) {
-        if (foot > m_floor + 14 || waveSoon(p)) m_floor = 0;
+        if (foot > m_floor + 14 || foot < m_floor - 12 || waveSoon(p)) m_floor = 0;
         else surface(out, m_floor, 1, p.x - p.half, p.x + kCell);
     } else if (p.vy < 0 && foot < low && !p.dashing && !waveSoon(p)) {
         float next = std::floor((foot - 1.5f) / kCell) * kCell;
@@ -201,11 +217,11 @@ void LiveBuilder::tick(PlayerSample const& p, Step& out) {
     if (m_mode < m_line.modes.size() && p.t >= m_line.modes[m_mode].t && !(waveNext && grounded)
         && (!p.flipped || steady || isFlying(p.mode) || p.t > m_line.modes[m_mode].t + 0.6)) {
         m_want = m_line.modes[m_mode++].mode;
-        m_retried = m_hasLanding = false;
+        m_hasLanding = false;
         portal();
         takeOff(foot, m_want);
-    } else if (m_portalAt >= 0 && p.mode != m_want && !m_retried && p.t > m_portalAt + 0.25) {
-        m_retried = true;
+    } else if (m_portalAt >= 0 && p.mode != m_want && p.t > m_portalAt + 0.3) { // missed it
+
         portal();
     }
 
@@ -247,7 +263,7 @@ void LiveBuilder::tick(PlayerSample const& p, Step& out) {
                 m_hasLanding = false;
             }
             // Nor when gravity is about to turn over: the player would hit it head first.
-            if (waveSoon(p) || p.t - m_flipPortal < 0.14) m_hasLanding = false;
+            if (waveSoon(p) || (p.t - m_flipPortal < 0.14 && !sinking(p))) m_hasLanding = false;
             else if (m_hasLanding) {
                 if (sign * (foot - m_landing) < -12) m_hasLanding = false; // missed it
                 else surface(out, m_landing, sign, p.x - p.half, p.x + kCell);
@@ -258,6 +274,8 @@ void LiveBuilder::tick(PlayerSample const& p, Step& out) {
                 bool soon = until < 0.16 && until > 0.03 && !nextLong && !m_airTap && !(sign > 0 && foot > kTall);
                 bool fellFar = sign * (m_lastSurface - next) >= m_drop * kCell - 1 && !(nextLong && until < 0.4);
                 bool leaving = sign < 0 ? next > kLane + kCell * 3.5f : m_lifted && next <= kLane - kCell * 3; // leaving the lane
+                // Upside down, jumps go towards the bottom of the map: only land where there is room.
+                if (sign < 0 && next < kLane - kCell) soon = fellFar = false;
                 if (gap < 16 && (soon || fellFar || leaving)) {
                     m_hasLanding = true;
                     m_landing = next;
@@ -296,7 +314,10 @@ void LiveBuilder::tick(PlayerSample const& p, Step& out) {
             // Somewhere to teleport to, on the other side.
             m_slabs = false;
             float from = std::round(foot / kCell) * kCell;
-            for (int n = 3 + int(m_rng() % 4), tries = 0; tries < 6; ++tries, ++n) {
+            int n = 3 + int(m_rng() % 4);
+            if (sign < 0 && from - n * kCell < kLane - kCell * 4) n = 3; // not down onto the floor of the map
+            if (sign > 0 && from + n * kCell > kLane + kCell * 6) n = 3;
+            for (int tries = 0; tries < 6; ++tries, ++n) {
                 float to = from + sign * kCell * n;
                 if (sign < 0 && to <= kGround + 1) break; // the ground will do
                 if (crossed(std::floor(p.x / kCell) * kCell + kHalf, to + sign * kHalf)) continue;

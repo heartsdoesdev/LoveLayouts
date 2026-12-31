@@ -66,6 +66,7 @@ void Runner::start(Phase phase) {
     m_input = m_sample = m_good = m_compared = 0;
     m_hits.clear();
     m_snag = -1;
+    m_lifted = false;
     m_ending = false;
     m_ignoreDamage = m_editor->m_ignoreDamage;
     m_editor->m_ignoreDamage = false;
@@ -87,11 +88,29 @@ void Runner::banner(std::string const& text) {
 }
 
 GameObject* Runner::create(Put const& put) {
-    CCPoint at{put.x, put.y};
-    // The same nudge the editor gives spikes, pads and so on, to seat them in their cell.
-    if (put.snap) at = put.rot == 180.f ? at - offsetForKey(put.id) : at + offsetForKey(put.id);
-    auto obj = m_editor->createObject(put.id, at, true);
+    auto make = [&](int id) {
+        CCPoint at{put.x, put.y + m_base};
+        if (put.snap) {
+            // The same nudge the editor gives spikes, pads and so on, to seat them in their cell.
+            auto nudge = offsetForKey(id);
+            float const turn = -CC_DEGREES_TO_RADIANS(put.rot);
+            at = at + CCPoint{nudge.x * std::cos(turn) - nudge.y * std::sin(turn), nudge.x * std::sin(turn) + nudge.y * std::cos(turn)};
+        }
+        return m_editor->createObject(id, at, true);
+    };
+    auto obj = make(put.id);
+    if (put.base) { // restyled: make sure it still does the same job, or use the plain one
+        auto const wanted = put.base == id::Block ? GameObjectType::Solid : GameObjectType::Hazard;
+        if (!obj || obj->m_objectType != wanted) {
+            if (obj) m_editor->removeObject(obj, true);
+            obj = make(put.base);
+        }
+    }
     if (obj && put.rot != 0) obj->setRotation(put.rot);
+    if (obj && put.scale != 1) {
+        obj->updateCustomScaleX(put.scale);
+        obj->updateCustomScaleY(put.scale);
+    }
     // Free camera on every gamemode portal.
     for (int m = 1; m <= 8; ++m)
         if (put.id == id::portal(Mode(m)))
@@ -113,7 +132,16 @@ void Runner::step() {
     now -= m_zero;
     if (now <= m_lastTime) return; // same tick, called twice
     m_lastTime = now;
-    auto const p = sample(m_editor->m_player1, now);
+    auto p = sample(m_editor->m_player1, now);
+    if (m_phase == Phase::Build && m_input == 0) {
+        // The run starts standing on the ground, which shows exactly where that is.
+        m_base = p.y - p.half - kGround;
+        m_input = 1;
+    }
+    p.y -= m_base;
+    m_lifted |= p.y > kGround + 170;
+    if (m_lifted && p.y - p.half < kGround + 1) hit(m_editor->m_player1); // the bottom of the map is out of bounds
+    if (m_ending) return;
 
     double end;
     if (m_phase == Phase::Build) {
@@ -142,7 +170,7 @@ void Runner::step() {
 
 void Runner::hit(PlayerObject* player) {
     if (m_hits.empty() || std::abs(m_hits.back().x - player->getPositionX()) > 4)
-        m_hits.push_back({player->getPositionX(), player->getPositionY()});
+        m_hits.push_back({player->getPositionX(), player->getPositionY() - m_base});
     if (m_snag < 0) m_snag = std::max(0.0, m_lastTime);
     // Only the pieces the build itself put down exist yet, so this can't be tidied away later.
     if (m_phase == Phase::Build && !m_ending && !m_realTime && m_try + 1 < kTries) {
@@ -187,9 +215,12 @@ void Runner::ended() {
         m_live = m_builder->puts();
         m_extra = dress(m_path, m_live, m_line, m_cfg);
         m_builder.reset();
-        for (auto const* list : {&m_live, &m_extra})
-            for (auto const& put : *list)
-                if (auto obj = create(put)) m_objects.push_back({put, obj});
+        for (auto const* list : {&m_live, &m_extra}) {
+            auto pieces = *list;
+            restyle(pieces, m_path, m_line, m_cfg);
+            for (size_t i = 0; i < pieces.size(); ++i)
+                if (auto obj = create(pieces[i])) m_objects.push_back({(*list)[i], obj});
+        }
         return start(Phase::Check);
     }
 
