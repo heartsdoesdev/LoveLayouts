@@ -1,0 +1,18 @@
+# Love Layouts
+
+Geometry Dash 2.2091 / Geode 6.2.1, Windows. Tap a click pattern to a song and get a layout built around it.
+
+## Build
+Push this folder to a GitHub repository. The Actions tab builds it, and the `.geode` file is under Artifacts on the finished run.
+Put it in `Geometry Dash/geode/mods` and restart the game.
+
+## Use
+1. Open a new, empty classic level and press the pink L at the top left of the editor.
+2. Pick a song with **Song select**, or **Import file** (imported songs only play on your PC).
+3. **Tap it out**: click or hold to the song. Keys: 1 cube, 2 ship, 3 wave, 4 UFO, 5 ball, 6 robot, 7 spider, 8 swing, 0 auto. Backspace redoes the last 2 bars, Enter finishes.
+4. **Generate**. The game plays your taps, builds around them, then does a test run and removes anything in the way.
+
+## Code
+- `src/core`: rhythm detection, planning, building. No game code. Tests: `g++ -std=c++23 -O2 tests/core_tests.cpp src/core/*.cpp -o t && ./t`
+- `src/Runner.cpp`: drives the editor playtest
+- `src/ui`: menu and tap screen

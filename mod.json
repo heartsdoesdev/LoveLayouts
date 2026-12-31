@@ -1,0 +1,21 @@
+{
+    "geode": "6.2.1",
+    "gd": { "win": "2.2091" },
+    "id": "hearts.lovelayouts",
+    "name": "Love Layouts",
+    "version": "v0.1.0",
+    "developer": "Love Studios",
+    "description": "Tap along to a song and get a playable layout built around your clicks.",
+    "tags": ["editor", "offline"],
+    "resources": { "sprites": ["resources/*.png"] },
+    "settings": {
+        "tap-offset": {
+            "type": "int", "name": "Tap Offset (ms)", "default": 0, "min": -200, "max": 200,
+            "description": "Raise this if your clicks land late compared to the song."
+        },
+        "build-speed": {
+            "type": "int", "name": "Build Speed", "default": 8, "min": 1, "max": 20,
+            "description": "How many times faster than real time layouts are built. Lower it if your game stutters."
+        }
+    }
+}

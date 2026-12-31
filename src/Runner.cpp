@@ -1,0 +1,224 @@
+#include "Runner.hpp"
+#include <algorithm>
+#include <cmath>
+#include <unordered_set>
+
+using namespace geode::prelude;
+using namespace love;
+
+static PlayerSample sample(PlayerObject* p, double t) {
+    PlayerSample s;
+    s.t = t;
+    s.x = p->getPositionX();
+    s.y = p->getPositionY();
+    s.vy = p->m_yVelocity;
+    s.ground = p->m_isOnGround;
+    s.flipped = p->m_isUpsideDown;
+    s.dashing = p->m_isDashing;
+    s.mode = p->m_isShip ? Mode::Ship : p->m_isBird ? Mode::Ufo : p->m_isBall ? Mode::Ball
+        : p->m_isDart ? Mode::Wave : p->m_isRobot ? Mode::Robot : p->m_isSpider ? Mode::Spider
+        : p->m_isSwing ? Mode::Swing : Mode::Cube;
+    return s;
+}
+
+int Runner::updatesPerFrame() const {
+    if (m_phase == Phase::Watch || m_realTime) return 1;
+    return std::max(1, int(Mod::get()->getSettingValue<int64_t>("build-speed")));
+}
+
+void Runner::build(LevelEditorLayer* editor, Timeline line, Settings cfg, bool realTime, Done done) {
+    if (m_phase != Phase::Idle) return;
+    m_editor = editor;
+    m_cfg = cfg;
+    m_report = {};
+    m_report.taps = line.taps.size();
+    m_done = std::move(done);
+    m_realTime = realTime;
+    m_objects.clear(); // an earlier layout stays in the level, but is no longer ours
+    m_inputs.clear();
+    m_path.clear();
+    m_live.clear();
+    m_extra.clear();
+    m_pass = 0;
+    m_builder.emplace(std::move(line), cfg);
+    start(Phase::Build);
+}
+
+void Runner::watch(Done done) {
+    if (!canWatch()) return;
+    m_done = std::move(done);
+    start(Phase::Watch);
+}
+
+void Runner::start(Phase phase) {
+    m_phase = phase;
+    m_zero = m_lastTime = -1;
+    m_input = m_sample = m_good = m_compared = 0;
+    m_hits.clear();
+    m_ending = false;
+    m_ignoreDamage = m_editor->m_ignoreDamage;
+    m_editor->m_ignoreDamage = false;
+    if (!m_banner) {
+        m_banner = CCLabelBMFont::create("", "bigFont.fnt");
+        m_banner->setScale(0.45f);
+        m_banner->setColor({255, 150, 220});
+        auto win = CCDirector::get()->getWinSize();
+        m_banner->setPosition(win.width / 2, win.height - 24);
+        CCDirector::get()->getRunningScene()->addChild(m_banner, 500);
+    }
+    banner(phase == Phase::Build ? "Building..." : phase == Phase::Check ? "Test run..." : "Watching");
+    m_editor->m_editorUI->onPlaytest(nullptr);
+    if (updatesPerFrame() > 1) FMODAudioEngine::sharedEngine()->stopAllMusic(true);
+}
+
+void Runner::banner(std::string const& text) {
+    if (m_banner) m_banner->setString(text.c_str());
+}
+
+GameObject* Runner::create(Put const& put) {
+    return m_editor->createObject(put.id, {put.x, put.y}, true);
+}
+
+void Runner::press(bool down) {
+    m_injecting = true;
+    m_editor->handleButton(down, int(PlayerButton::Jump), true);
+    m_injecting = false;
+}
+
+void Runner::step() {
+    if (m_ending || !m_editor->m_player1) return;
+    double now = m_editor->m_gameState.m_levelTime;
+    if (m_zero < 0) m_zero = now;
+    now -= m_zero;
+    if (now <= m_lastTime) return; // same tick, called twice
+    m_lastTime = now;
+    auto const p = sample(m_editor->m_player1, now);
+
+    double end;
+    if (m_phase == Phase::Build) {
+        m_builder->tick(p, m_step);
+        for (auto const& put : m_step.puts)
+            if (auto obj = create(put)) m_temp.push_back(obj);
+        for (bool down : m_step.input) press(down);
+        end = m_builder->end();
+    } else {
+        for (; m_input < m_inputs.size() && m_inputs[m_input].t <= now + 1e-6; ++m_input)
+            press(m_inputs[m_input].down);
+        while (m_sample + 1 < m_path.size() && m_path[m_sample + 1].t <= now + 1e-6) ++m_sample;
+        ++m_compared;
+        if (std::abs(m_path[m_sample].y - p.y) < 12 && std::abs(m_path[m_sample].x - p.x) < 12) ++m_good;
+        end = m_path.back().t;
+    }
+    if (now >= end) {
+        m_ending = true;
+        // Not from inside the physics loop.
+        queueInMainThread([this] { if (m_phase != Phase::Idle && m_ending) ended(); });
+    } else if (m_phase != Phase::Watch && int(now * 240) % 60 == 0) {
+        banner(fmt::format("{} {}%", m_phase == Phase::Build ? "Building" : "Test run", int(100 * now / end)));
+    }
+}
+
+void Runner::hit(PlayerObject* player) {
+    if (m_hits.empty() || std::abs(m_hits.back().x - player->getPositionX()) > 4)
+        m_hits.push_back({player->getPositionX(), player->getPositionY()});
+}
+
+void Runner::stop() {
+    m_stopping = true;
+    m_editor->m_editorUI->onStopPlaytest(nullptr);
+    m_stopping = false;
+    m_editor->m_ignoreDamage = m_ignoreDamage;
+}
+
+void Runner::ended() {
+    stop();
+    if (m_phase == Phase::Watch) return finish(false);
+
+    if (m_phase == Phase::Build) {
+        // Swap everything placed mid-run for clean copies, plus corridors and spikes.
+        for (auto& obj : m_temp) m_editor->removeObject(obj, true);
+        m_temp.clear();
+        m_path = m_builder->path();
+        m_inputs = m_builder->inputs();
+        m_live = m_builder->puts();
+        m_extra = dress(m_path, m_live, m_cfg);
+        m_builder.reset();
+        for (auto const* list : {&m_live, &m_extra})
+            for (auto const& put : *list)
+                if (auto obj = create(put)) m_objects.push_back({put, obj});
+        return start(Phase::Check);
+    }
+
+    m_report.match = m_compared ? 100.0 * m_good / m_compared : 0;
+    size_t removed = cull(m_extra, m_hits);
+    if (removed) {
+        std::unordered_set<uint64_t> keep;
+        auto key = [](Put const& p) { return uint64_t(uint32_t(int(p.x))) << 32 | uint32_t(int(p.y)) << 12 | uint32_t(p.id); };
+        for (auto const* list : {&m_live, &m_extra}) for (auto const& p : *list) keep.insert(key(p));
+        std::erase_if(m_objects, [&](Placed& o) {
+            if (keep.contains(key(o.put))) return false;
+            m_editor->removeObject(o.object, true);
+            return true;
+        });
+        m_report.removed += removed;
+        if (++m_pass < 3) return start(Phase::Check);
+    }
+    finish(false);
+}
+
+void Runner::finish(bool stopped) {
+    auto const phase = m_phase;
+    m_phase = Phase::Idle;
+    m_ending = false;
+    if (m_banner) { m_banner->removeFromParent(); m_banner = nullptr; }
+    if (phase == Phase::Build) {
+        for (auto& obj : m_temp) m_editor->removeObject(obj, true);
+        m_temp.clear();
+        m_builder.reset();
+    } else if (phase == Phase::Check && !m_objects.empty()) {
+        // One entry on the undo stack for the whole layout.
+        auto all = CCArray::create();
+        for (auto& o : m_objects) all->addObject(o.object);
+        m_editor->m_undoObjects->addObject(UndoObject::createWithArray(all, UndoCommand::Paste));
+        m_editor->m_editorUI->updateButtons();
+    }
+    m_report.objects = m_objects.size();
+    m_report.stopped = stopped;
+    if (auto done = std::exchange(m_done, nullptr)) done(m_report);
+}
+
+void Runner::playtestStopped() {
+    if (m_phase == Phase::Idle || m_stopping) return;
+    m_editor->m_ignoreDamage = m_ignoreDamage;
+    m_ending = true;
+    queueInMainThread([this] { if (m_phase != Phase::Idle) finish(true); });
+}
+
+void Runner::removeLayout() {
+    if (m_phase != Phase::Idle || m_objects.empty()) return;
+    // Skip anything the player already deleted or undid.
+    std::unordered_set<CCObject*> alive;
+    for (auto obj : CCArrayExt<GameObject*>(m_editor->m_objects)) alive.insert(obj);
+    m_editor->m_editorUI->deselectAll();
+    auto gone = CCArray::create();
+    for (auto& o : m_objects) if (alive.contains(o.object.data())) gone->addObject(o.object);
+    if (gone->count()) {
+        m_editor->m_undoObjects->addObject(UndoObject::createWithArray(gone, UndoCommand::DeleteMulti));
+        for (auto obj : CCArrayExt<GameObject*>(gone)) m_editor->removeObject(obj, true);
+    }
+    m_objects.clear();
+    m_inputs.clear();
+    m_editor->m_editorUI->updateButtons();
+}
+
+void Runner::editorClosed() {
+    m_phase = Phase::Idle;
+    m_done = nullptr;
+    m_temp.clear();
+    m_objects.clear();
+    m_inputs.clear();
+    m_builder.reset();
+    m_banner = nullptr;
+    m_ending = false;
+    m_editor = nullptr;
+}
