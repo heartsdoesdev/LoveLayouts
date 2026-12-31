@@ -632,10 +632,10 @@ private:
 
 // Same pieces, different look: each stretch of the level gets its own blocks, spikes and saws.
 void restyle(std::vector<Put>& pieces, std::vector<PlayerSample> const& path, Timeline const& line, Settings const& cfg) {
-    struct Saws { int small, medium, large; };
+    struct Saws { int little, medium, large; };
     constexpr Saws saws[] = {{1707, 1706, 1705}, {98, 89, 88}, {185, 184, 183}, {188, 187, 186}, {399, 398, 397},
         {1710, 1709, 1708}, {1736, 1735, 1734}, {680, 679, 678}, {1620, 1620, 1619}};
-    struct Spikes { int big, small, pit; };
+    struct Spikes { int big, little, pit; };
     constexpr Spikes spikes[] = {{8, 39, 1715}, {216, 217, 1719}, {8, 39, 135}, {216, 217, 1715}};
     constexpr int blocks[] = {1, 467, 1210, 83, 247, 160};
     std::vector<std::pair<float, int>> marks; // x where each four-bar stretch begins
@@ -650,11 +650,11 @@ void restyle(std::vector<Put>& pieces, std::vector<PlayerSample> const& path, Ti
         auto const& saw = saws[(cfg.seed + part * 2) % std::size(saws)];
         auto const& spike = spikes[(cfg.seed + part) % std::size(spikes)];
         int id = piece.id;
-        if (id == id::Saw[0]) id = saw.small;
+        if (id == id::Saw[0]) id = saw.little;
         else if (id == id::Saw[1]) id = saw.medium;
         else if (id == id::Saw[2]) id = saw.large;
         else if (id == id::Spike) id = spike.big;
-        else if (id == id::SmallSpike) id = spike.small;
+        else if (id == id::SmallSpike) id = spike.little;
         else if (id == id::Pit) id = spike.pit;
         else if (id == id::Block) id = blocks[(cfg.seed / 3 + part) % std::size(blocks)];
         if (id != piece.id) { piece.base = piece.id; piece.id = id; }
