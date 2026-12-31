@@ -2,6 +2,7 @@
 #include "../Project.hpp"
 #include "../Runner.hpp"
 #include "../core/Knowledge.hpp"
+#include "IntelPage.hpp"
 #include "Look.hpp"
 #include "TapScreen.hpp"
 #include <Geode/binding/StartPosObject.hpp>
@@ -93,6 +94,8 @@ bool LoveMenu::init(LevelEditorLayer* editor) {
     auto sub = look::label("Layout Maker", .32f, look::soft);
     sub->setPosition({226, 240});
     m_mainLayer->addChild(sub);
+
+    this->button("Intelligence", {368, 252}, {92, 22}, false, [this] { IntelPage::open(m_editor); });
 
     this->card("1. Song", {{14, 62}, {200, 166}});
     m_song = look::label("", .4f);

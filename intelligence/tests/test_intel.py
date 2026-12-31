@@ -63,7 +63,7 @@ def test_seed_twice_changes_nothing(k):
 
 def test_difficulty_follows_the_measured_levels(k):
     seed.plant(k); m = difficulty.model(k)
-    assert m["insane"]["mid"] >= m["extreme"]["mid"] > m["top"]["mid"] and max(m["insane"]["pressure"]) < max(m["extreme"]["pressure"]) < max(m["top"]["pressure"])
+    assert min(m["insane"]["mid"], m["extreme"]["mid"]) > 1.5 * m["top"]["mid"] and max(m["insane"]["pressure"]) < max(m["extreme"]["pressure"]) < max(m["top"]["pressure"])
     assert "LiGHtmArE" not in sum((v["levels"] for v in m.values()), [])
     assert difficulty.estimate([6] * 700, 174, m)["tier"] == "top" and difficulty.estimate([60] * 100, 100, m)["tier"] == "below insane demon"
     rows = [l.split() for l in export.render(k).splitlines() if l.startswith("tier")]

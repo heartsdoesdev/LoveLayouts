@@ -3,11 +3,11 @@
     "gd": { "win": "2.2091" },
     "id": "hearts.lovelayouts",
     "name": "Love Layouts",
-    "version": "v0.8.0",
+    "version": "v0.9.0",
     "developer": "Love Studios",
     "description": "Tap along to a song and get a playable layout built around your clicks.",
     "tags": ["editor", "offline"],
-    "resources": { "sprites": ["resources/*.png"] },
+    "resources": { "sprites": ["resources/*.png"], "files": ["resources/library.txt"] },
     "settings": {
         "tap-offset": {
             "type": "int", "name": "Tap Offset (ms)", "default": 0, "min": -200, "max": 200,

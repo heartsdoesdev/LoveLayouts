@@ -39,6 +39,41 @@
    "title": "Is a lower framerate easier to play on? (r/geometrydash)",
    "url": "https://reddit.com/r/geometrydash/comments/1nrpgdw/technically_speaking_isnt_a_lower_framerate",
    "how": "search excerpt only"
+  },
+  "society": {
+   "title": "Society, showcase video (Nexus)",
+   "url": "https://www.youtube.com/watch?v=omG1VuyA92w",
+   "how": "watched: 32 frames over the level, every 0.12 s in two stretches; loudness and spectrum measured from 14 to 116 s"
+  },
+  "tsunami": {
+   "title": "Tsunami, showcase video (Nexus)",
+   "url": "https://www.youtube.com/watch?v=_BAIkI-sZfs",
+   "how": "watched: 32 frames over the level, every 0.15 s in one stretch; no sound"
+  },
+  "artemis": {
+   "title": "Artemis 13, showcase video (Nexus)",
+   "url": "https://www.youtube.com/watch?v=Dg0WZY90X7w",
+   "how": "watched: 32 frames over the level, every 0.15 s in one stretch; no sound"
+  },
+  "green": {
+   "title": "Green Bullet, showcase video (Viprin)",
+   "url": "https://www.youtube.com/watch?v=5pbCgDdA2mQ",
+   "how": "watched: 32 frames over the level; no sound"
+  },
+  "flamewall": {
+   "title": "Flamewall, showcase video (Nexus)",
+   "url": "https://www.youtube.com/watch?v=gwNYGFmo_WY",
+   "how": "watched: 32 frames over the level; no sound"
+  },
+  "thinking": {
+   "title": "Thinking Space II, showcase video (Nexus)",
+   "url": "https://www.youtube.com/watch?v=fnz9ddZjIGc",
+   "how": "watched: 32 frames over the level; no sound"
+  },
+  "amethyst": {
+   "title": "Amethyst, showcase video (Nexus)",
+   "url": "https://www.youtube.com/watch?v=OqGuNBi3_SU",
+   "how": "watched: 32 frames over the level; no sound"
   }
  },
  "records": [
@@ -600,6 +635,194 @@
     "frames"
    ],
    "data": {}
+  },
+  {
+   "source": "society",
+   "category": "structure",
+   "name": "Brackets with one tip",
+   "description": "Many floating pieces are L shaped with a single spike on one end, not flat slabs with a row of spikes.",
+   "mode": null,
+   "tier": "extreme demon",
+   "confidence": 0.6,
+   "tags": [
+    "shapes",
+    "spikes",
+    "watched"
+   ],
+   "data": {},
+   "status": "observation"
+  },
+  {
+   "source": "society",
+   "category": "structure",
+   "name": "Facing posts",
+   "description": "Upright posts in twos, tips towards each other, make a gate the player flies through.",
+   "mode": null,
+   "tier": "extreme demon",
+   "confidence": 0.6,
+   "tags": [
+    "shapes",
+    "gates",
+    "watched"
+   ],
+   "data": {},
+   "status": "observation"
+  },
+  {
+   "source": "society",
+   "category": "structure",
+   "name": "Saws in twos",
+   "description": "A big saw with a small one linked to it, above and below the path.",
+   "mode": null,
+   "tier": "extreme demon",
+   "confidence": 0.6,
+   "tags": [
+    "shapes",
+    "saws",
+    "watched"
+   ],
+   "data": {},
+   "status": "observation"
+  },
+  {
+   "source": "society",
+   "category": "structure",
+   "name": "Zigzag bands beside the wave",
+   "description": "Wave parts are lined with bands of even thickness that run parallel to the path, rather than solid triangles.",
+   "mode": "wave",
+   "tier": "extreme demon",
+   "confidence": 0.6,
+   "tags": [
+    "shapes",
+    "slopes",
+    "watched"
+   ],
+   "data": {},
+   "status": "observation"
+  },
+  {
+   "source": "society",
+   "category": "sync",
+   "name": "Effects fall on bass hits",
+   "description": "A white flash at 25.80 s comes with a measured bass hit at 25.796 s.",
+   "mode": null,
+   "tier": "extreme demon",
+   "confidence": 0.5,
+   "tags": [
+    "music",
+    "watched"
+   ],
+   "data": {},
+   "status": "observation"
+  },
+  {
+   "source": "society",
+   "category": "structure",
+   "name": "Quiet song, stripped level",
+   "description": "From 80 s the measured loudness drops to about a third, and the level goes dark and sparse at the same time.",
+   "mode": null,
+   "tier": "extreme demon",
+   "confidence": 0.6,
+   "tags": [
+    "music",
+    "breakdown",
+    "watched"
+   ],
+   "data": {},
+   "status": "observation"
+  },
+  {
+   "source": "tsunami",
+   "category": "structure",
+   "name": "Every part has its own shapes",
+   "description": "Diamonds in one part, slanted slabs in the next, square blocks after that. Within a part they don't mix.",
+   "mode": null,
+   "tier": "extreme demon",
+   "confidence": 0.6,
+   "tags": [
+    "shapes",
+    "identity",
+    "watched"
+   ],
+   "data": {},
+   "status": "observation"
+  },
+  {
+   "source": "tsunami",
+   "category": "structure",
+   "name": "Matching pairs",
+   "description": "The same shape twice side by side, such as two diamonds, above or below the path.",
+   "mode": null,
+   "tier": "extreme demon",
+   "confidence": 0.6,
+   "tags": [
+    "shapes",
+    "watched"
+   ],
+   "data": {},
+   "status": "observation"
+  },
+  {
+   "source": "tsunami",
+   "category": "pattern",
+   "name": "Wave through saws and floating triangles",
+   "description": "Saws and separate triangles and diamonds shape the wave path in the open, without corridor walls.",
+   "mode": "wave",
+   "tier": "extreme demon",
+   "confidence": 0.6,
+   "tags": [
+    "saws",
+    "shapes",
+    "watched"
+   ],
+   "data": {},
+   "status": "observation"
+  },
+  {
+   "source": "artemis",
+   "category": "pattern",
+   "name": "Portals and orbs almost without a break",
+   "description": "In the 2.5 s looked at closely, there's an orb or portal in every frame, and a short wave between two of them.",
+   "mode": null,
+   "tier": "extreme demon",
+   "confidence": 0.6,
+   "tags": [
+    "portals",
+    "orbs",
+    "watched"
+   ],
+   "data": {},
+   "status": "observation"
+  },
+  {
+   "source": "green",
+   "category": "structure",
+   "name": "Large stepped blocks from the border",
+   "description": "Big outlined shapes with steps grow from the top and bottom, and small floating blocks with spikes fill the middle.",
+   "mode": null,
+   "tier": "extreme demon",
+   "confidence": 0.6,
+   "tags": [
+    "shapes",
+    "watched"
+   ],
+   "data": {},
+   "status": "observation"
+  },
+  {
+   "source": "flamewall",
+   "category": "structure",
+   "name": "Filled to the edge",
+   "description": "Structures reach the top and bottom of the screen nearly everywhere; empty space is kept for the path.",
+   "mode": null,
+   "tier": "extreme demon",
+   "confidence": 0.6,
+   "tags": [
+    "density",
+    "watched"
+   ],
+   "data": {},
+   "status": "observation"
   }
  ]
 }

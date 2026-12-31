@@ -9,6 +9,16 @@ CHOSEN = [("Easy", 0., 60, 110, 170), ("Hard", .2, 34, 62, 100), ("Hard Demon", 
 def render(k):
     m = model(k)
     if not {"insane", "extreme", "top"} <= set(m): raise ValueError("not enough measured levels to export")
+    # A harder tier is never looser. Where small samples say so anyway, the difference is noise and both get the average.
+    order = ["insane", "extreme", "top"]
+    for f in ("tight", "mid", "loose"):
+        runs = [[m[t][f], 1] for t in order]; i = 1
+        while i < len(runs):
+            if runs[i][0] > runs[i - 1][0]:
+                (a, n), (b, c) = runs[i - 1], runs[i]; runs[i - 1:i + 1] = [[(a * n + b * c) / (n + c), n + c]]; i = max(1, i - 1)
+            else: i += 1
+        flat = [v for v, n in runs for _ in range(n)]
+        for t, v in zip(order, flat): m[t][f] = round(v, 1)
     lines = ["# LoveLayouts knowledge. Made by lovelayouts_intel, read by the mod.", "version 1",
         "# tier <slider> <measured> <tight> <typical> <loose> <pressure> <name>   windows in frames of 1/240 s"]
     for name, at, a, b, c in CHOSEN: lines.append(f"tier {at:.2f} 0 {a} {b} {c} 0 {name}")

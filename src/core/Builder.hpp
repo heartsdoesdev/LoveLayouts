@@ -1,4 +1,5 @@
 #pragma once
+#include "Library.hpp"
 #include "Plan.hpp"
 #include <cmath>
 #include <random>
@@ -60,6 +61,7 @@ private:
 
     Timeline m_line;
     Settings m_cfg;
+    Style m_learned; // what real levels around this difficulty do
     Rerolls m_rerolls;
     size_t m_reroll = 0;
     std::mt19937 m_rng;

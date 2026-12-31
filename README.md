@@ -14,6 +14,8 @@ Put it in `Geometry Dash/geode/mods` and restart the game.
 5. **Generate**. The game plays your taps, builds around them, then does a test run and removes anything in the way.
 
 ## Intelligence
+The **Intelligence** button in the menu (password needed) shows which levels layouts are learned from. Add levels by ID, from your saved levels, or from `.gmd` files. Changes count from the next Generate; nothing has to be exported or restarted. The password check keeps people out of the page, it is not real security.
+
 `intelligence/` is a separate, searchable library of gameplay knowledge that the generator gets its difficulty from. See its README and `docs/PLAN.md`.
 
 ## Code

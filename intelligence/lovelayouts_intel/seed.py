@@ -16,5 +16,5 @@ def plant(k):
     refs = {}
     for key, s in d["sources"].items():
         refs[key] = k.add_reference("note", s["title"], s["url"], tags=["advice"], meta={"read": s["how"]}); k.set_reference(refs[key], status="analysed")
-    for r in d["records"]: fresh += k.add(Record(r["category"], r["name"], r["description"], r["mode"], r["tier"], r["data"], refs[r["source"]], confidence=r["confidence"], status="claim", tags=r["tags"]))[1]
+    for r in d["records"]: fresh += k.add(Record(r["category"], r["name"], r["description"], r["mode"], r["tier"], r["data"], refs[r["source"]], confidence=r["confidence"], status=r.get("status", "claim"), tags=r["tags"]))[1]
     return fresh

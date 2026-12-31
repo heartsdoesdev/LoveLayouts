@@ -327,6 +327,103 @@
     6
    ],
    "note": ""
+  },
+  {
+   "name": "Tsunami",
+   "url": "https://www.youtube.com/watch?v=D-AKlVFdV6s",
+   "tier": "extreme demon",
+   "seconds": 188,
+   "windows": [
+    0,
+    4,
+    16,
+    68,
+    141,
+    124,
+    97,
+    80,
+    69,
+    46
+   ],
+   "note": "About 90% accurate according to its author."
+  },
+  {
+   "name": "Artemis 13",
+   "url": "https://www.youtube.com/watch?v=g0z_gWqeoMo",
+   "tier": "extreme demon",
+   "seconds": 80,
+   "windows": [
+    4,
+    8,
+    33,
+    15,
+    16,
+    22,
+    14,
+    15,
+    10,
+    14,
+    11,
+    12
+   ],
+   "note": "About 90% accurate according to its author."
+  },
+  {
+   "name": "Thinking Space II",
+   "url": "https://www.youtube.com/watch?v=zK1lKU8Xn0A",
+   "tier": "extreme demon",
+   "seconds": 74,
+   "windows": [
+    0,
+    8,
+    32,
+    40,
+    25,
+    22,
+    12,
+    18,
+    11,
+    10
+   ],
+   "note": "About 90% accurate according to its author."
+  },
+  {
+   "name": "Amethyst",
+   "url": "https://www.youtube.com/watch?v=giNlO8v42uA",
+   "tier": "extreme demon",
+   "seconds": 90,
+   "windows": [
+    1,
+    7,
+    23,
+    54,
+    63,
+    41,
+    30,
+    29,
+    15,
+    11
+   ],
+   "note": "About 90% accurate according to its author."
+  },
+  {
+   "name": "Society",
+   "url": "https://www.youtube.com/watch?v=B3N4TfvyKdA",
+   "tier": "extreme demon",
+   "seconds": 111,
+   "windows": [
+    2,
+    11,
+    34,
+    37,
+    39,
+    32,
+    17,
+    18,
+    19,
+    15
+   ],
+   "note": "About 90% accurate according to its author."
   }
  ]
 }

@@ -34,7 +34,8 @@ public:
         m_d = tightness(sideOf(knowledge().window(cfg.difficulty, .5)));
         aim(knowledge().window(cfg.difficulty, .5));
         m_space = 70.f + (20.f - 70.f) * m_d;
-        m_look = int(cfg.seed % 4);
+        m_family[0] = int(cfg.seed % 4);
+        m_family[1] = (m_family[0] + 1 + int(cfg.seed / 4 % 3)) % 4;
         for (size_t i = 0; i < path.size(); ++i) {
             m_at[col(path[i].x)].push_back(path[i]);
             // A spider teleport crosses everything in between: keep that clear as well.
@@ -194,16 +195,23 @@ private:
         }
         return s;
     }
-    // An island w blocks wide. Its first row faces the path; the rest hangs off the back in the level's own manner.
+    // A level gets two families of shapes that belong together, and trades them between parts of the song.
+    void enter(double t) { m_look = m_family[size_t(std::max(0, int(std::floor((t - m_line.origin) / (m_line.beat * 32))))) % 2]; }
+
+    // An island w blocks wide. Its first row faces the path; the rest hangs off the back in the family's own manner.
     Shape island(int w, bool above, bool mirror, bool spikes, bool body = true) const {
         float const back = above ? 30.f : -30.f, left = -15.f * float(w - 1);
         Shape s;
-        for (int i = 0; i < w; ++i) s.push_back({id::Block, left + 30 * i, 0});
-        if (body && w >= 3) switch (m_look) {
-            case 0: break;                                                                              // plain slabs
-            case 1: for (int i = 1; i < w - 1; ++i) s.push_back({id::Block, left + 30 * i, back}); break; // stepped
-            case 2: s.push_back({id::Block, mirror ? left : -left, back}); break;                          // hooks
-            default: s.push_back({id::Block, left, back}); s.push_back({id::Block, -left, back});         // tables
+        auto block = [&](float x, int deep) { s.push_back({id::Block, x, back * float(deep)}); };
+        for (int i = 0; i < w; ++i) block(left + 30 * i, 0);
+        float const leg = mirror ? left : -left;
+        if (body && w == 1) { if (m_look != 0) { block(0, 1); if (m_look != 1) block(0, 2); } } // a post with its tip to the path
+        else if (body && w == 2) { if (m_look >= 2) { block(leg, 1); if (m_look == 2) block(leg, 2); } }
+        else if (body) switch (m_look) {
+            case 0: break;                                                                  // slabs
+            case 1: for (int i = 1; i < w - 1; ++i) block(left + 30 * i, 1); break;          // stepped
+            case 2: block(leg, 1); block(leg, 2); break;                                     // brackets
+            default: block(left, 1); block(-left, 1);                                        // tables
         }
         s = outline(s);
         if (spikes) { // always centred, always leaving the corners bare once there is room to
@@ -223,6 +231,22 @@ private:
             for (int k = 0; k < i; ++k) for (float side : {-1.f, 1.f}) s.push_back({id::Block, side * (15 + 30.f * k), out * i});
         }
         return outline(s);
+    }
+    // The same corner as a band of one thickness, so it reads as a line running along the path.
+    static Shape chevron(int size, bool above) {
+        float const out = above ? 30.f : -30.f;
+        Shape s;
+        for (int i = 0; i < size; ++i) for (float side : {-1.f, 1.f}) {
+            float const x = side * (15 + 30.f * i);
+            bool const flip = (side < 0) == above;
+            s.push_back({id::Slope, x, out * i, above ? 180.f : 0.f, 0, flip});
+            s.push_back({id::Slope, x, out * (i + 1), above ? 0.f : 180.f, 0, flip}); // the other half, facing away
+        }
+        return s;
+    }
+    // A big saw with a small one at its side.
+    static Shape saws(bool above, bool mirror) {
+        return {{id::Saw[1], 0, 0}, {id::Saw[0], mirror ? -42.f : 42.f, above ? 22.f : -22.f}};
     }
 
     // Pushes a shape towards the path from below or above until it is exactly m away.
@@ -385,6 +409,7 @@ private:
         m_decks = std::move(joined);
     }
     void deck(Deck& d) {
+        enter(m_path[size_t(d.from)].t);
         // Rarely a whole number of blocks, so they all stretch or shrink a touch to fit.
         float const cy = d.above ? d.y + 15 : d.y - 15;
         auto free = [&](Shape const& s, float m) { return std::all_of(s.begin(), s.end(), [&](Part const& p) { return clear(p, 0, 0, m); }); };
@@ -508,6 +533,7 @@ private:
             int const ph = int(std::floor((p.t - m_line.origin) / (m_line.beat * 8)));
             if (ph != phrase) { phrase = ph; nth = 0; }
             aim(windowFor(p.t, nth++));
+            enter(p.t);
             for (int sign : {1, -1}) {
                 int const now = window(e, sign);
                 if (now <= m_target) continue;
@@ -528,7 +554,11 @@ private:
                 for (int step = 6; e.at + step <= e.limit; step += 9) for (bool above : {false, true}) {
                     float const x = m_path[e.at + step].x;
                     if (p.mode == Mode::Wave)
-                        for (int size : {4, 3, 2, 1}) for (float shift : {0.f, -12.f, 12.f}) attempt(wedge(size, above), x + shift, above, .3f * float(size));
+                        for (int size : {4, 3, 2, 1}) for (float shift : {0.f, -12.f, 12.f}) {
+                            bool const band = size > 1 && idea(p.t, 42, 3) > 0; // whole phrases of one or the other
+                            attempt(band ? chevron(size, above) : wedge(size, above), x + shift, above, .3f * float(size));
+                        }
+                    if (p.mode == Mode::Wave && idea(p.t, 43, 3) == 0) attempt({{id::Saw[1], 0, 0}}, x, above, 2.f);
                     for (int w : {4, 3, 2, 1}) for (float shift : {0.f, 15.f * float(w)})
                         for (bool tips : {false, true}) // the section's own style first, the other if it's needed
                             attempt(island(w, above, sign < 0, tips || w == 1), x + shift, above, .25f * float(w) + (tips == spiky ? 1.5f : 0.f)
@@ -540,8 +570,28 @@ private:
                 if (best.score > 1e8f) continue;
                 place(best.s, best.x, best.y, best.above);
                 m_gates.push_back({best.x, best.y, best.above, e.flying});
+                this->partner(e, best.s, best.x, best.above);
             }
         }
+    }
+
+    // The same shape again on the other side of the path, facing the first. Only for small ones,
+    // and only where it leaves the click exactly as hard as it was meant to be.
+    void partner(Event const& e, Shape s, float x, bool above) {
+        if (s.empty() || s.size() > 5 || std::any_of(s.begin(), s.end(), [](Part const& p) { return p.id != id::Block && p.id != id::Spike; })) return;
+        for (auto& p : s) {
+            p.dy = -p.dy;
+            if (p.id == id::Spike) p.rot = 180 - p.rot;
+            else p.edges = (p.edges & 10) | (p.edges & 1 ? 4 : 0) | (p.edges & 4 ? 1 : 0);
+        }
+        float y;
+        if (!settle(s, x, !above, std::max(m_margin + 4, 14.f), y) || !fits(s, x, y, m_space * .5f)) return;
+        for (int sign : {1, -1}) if (survives(e, sign, [&](Ghost const& g) {
+            Contact worst = Miss;
+            for (auto const& q : s) worst = std::max(worst, contact(q, x, y, g));
+            return worst;
+        }) < m_target) return;
+        place(s, x, y, !above);
     }
 
     // ---- the border ----
@@ -623,7 +673,7 @@ private:
     void scenery() {
         float const near_ = 130.f + (90.f - 130.f) * m_d, gap = 40.f;
         int n = 0;
-        double const step = m_line.beat * 2;
+        double const step = m_line.beat * (m_d > .45f ? 1 : 2);
         for (double t = m_line.origin + step * std::ceil((1.5 - m_line.origin) / step); t < m_path.back().t - .5; t += step, ++n) {
             auto it = std::lower_bound(m_path.begin(), m_path.end(), t, [](PlayerSample const& p, double v) { return p.t < v; });
             if (it == m_path.end()) break;
@@ -632,13 +682,14 @@ private:
             for (int k = c - 3; k <= c + 3; ++k) if (auto e = m_edge.find(k); e != m_edge.end()) { lo = std::min(lo, e->second.first); hi = std::max(hi, e->second.second); }
             if (lo > 1e8f || lo < kGround + 60) continue;
             int const plan = idea(t, 51, 3);
+            enter(t);
             for (bool above : {false, true}) {
                 int const turn = (n + (above ? 2 : 0)) % 4; // four steps, then the same again
                 Shape s;
                 if (turn == 0) s = island(plan == 0 ? 4 : 3, above, false, true);
-                else if (turn == 2) s = {{id::Saw[plan == 1 ? 2 : 1], 0, 0}};
+                else if (turn == 2) s = plan == 1 ? Shape{{id::Saw[2], 0, 0}} : saws(above, plan == 2);
                 else if (turn == 1) s = island(2, above, false, plan == 2);
-                else continue;
+                else s = island(1, above, false, true);
                 float const x = it->x;
                 for (float extra : {0.f, 20.f, 40.f}) {
                     float const y = above ? hi + near_ + extra : lo - near_ - extra;
@@ -664,7 +715,7 @@ private:
     Timeline const& m_line;
     Settings const& m_cfg;
     float m_d, m_margin = 0, m_space = 0;
-    int m_target = 0, m_look = 0, m_groups = 0;
+    int m_target = 0, m_look = 0, m_family[2] = {0, 1}, m_groups = 0;
     std::map<int, std::vector<PlayerSample>> m_at;
     std::map<int, Edge> m_edge;
     std::map<int, std::vector<Box>> m_taken;

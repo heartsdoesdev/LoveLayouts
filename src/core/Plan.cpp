@@ -1,5 +1,7 @@
 #include "Plan.hpp"
+#include "Library.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <random>
 
@@ -95,11 +97,16 @@ Timeline makeTimeline(Take const& take, Analysis const& song, double songStart, 
         return best;
     };
     for (auto& k : manual) if (k.mode != Mode::Auto) k.t = nearestTap(k.t, beat * 1.5);
+    // What real levels around this difficulty do. Your clicks still decide what is possible at all.
+    Style const learned = library().style(cfg.difficulty);
+    auto lean = [&](double own, double theirs) { return own + (theirs - own) * learned.trust; };
     std::vector<ModeMark> marks;
     {
         // Gamemodes change where the song does: on whole bars, more often the tighter it gets.
         double const d = std::clamp(cfg.difficulty, 0.0, 1.0);
-        double const base = d < 0.3 ? 32 : d < 0.7 ? 16 : d < 0.9 ? 8 : 4;
+        double base = d < 0.3 ? 32 : d < 0.7 ? 16 : d < 0.9 ? 8 : 4;
+        if (learned.trust > 0) // still whole bars, or it stops following the song
+            base = std::clamp(std::exp2(std::round(lean(std::log2(base), std::log2(std::max(.5, learned.sectionSeconds / beat))))), d < 0.7 ? 8. : 4., 32.);
         Mode last = Mode::Auto;
         for (double a = std::max(0.0, first); a < out.end - beat;) {
             double b = a + beat * base * (rng() % 5 == 0 && base < 32 ? 2 : 1);
@@ -121,8 +128,26 @@ Timeline makeTimeline(Take const& take, Analysis const& song, double songStart, 
                     pool = {Mode::Ufo, Mode::Ufo, Mode::Ufo, Mode::Ball, Mode::Ball, Mode::Robot, Mode::Swing, Mode::Spider};
                     if (rate > 3) { pool.push_back(Mode::Wave); pool.push_back(Mode::Spider); }
                 }
-                pick = pool[rng() % pool.size()];
-                if (pick == last) pick = pool[rng() % pool.size()];
+                if (learned.trust > 0) {
+                    std::array<double, kModes> chance{};
+                    for (Mode m : pool) chance[size_t(m)] += (1 - learned.trust) / double(pool.size());
+                    for (size_t m = 1; m < kModes; ++m) {
+                        // Without holds there's nothing to steer a ship with, and a wave needs holds or a fast pattern.
+                        if (Mode(m) == Mode::Ship && held < 0.12 && longest < 0.2) continue;
+                        if (Mode(m) == Mode::Wave && held < 0.12 && longest < 0.2 && rate < 3) continue;
+                        double const next = learned.after[size_t(last)][m], anywhere = learned.modes[m];
+                        chance[m] += learned.trust * (next * .75 + anywhere * .25);
+                    }
+                    chance[size_t(last)] = 0;
+                    double sum = 0;
+                    for (double c : chance) sum += c;
+                    double roll = double(rng() % 10000) / 10000 * sum;
+                    pick = Mode::Cube;
+                    for (size_t m = 1; m < kModes; ++m) if (chance[m] > 0) { pick = Mode(m); if ((roll -= chance[m]) < 0) break; }
+                } else {
+                    pick = pool[rng() % pool.size()];
+                    if (pick == last) pick = pool[rng() % pool.size()];
+                }
             }
             last = pick;
             // Land the portal on a click where there is one, so the orb sits inside it.
@@ -159,16 +184,19 @@ Timeline makeTimeline(Take const& take, Analysis const& song, double songStart, 
     out.origin = origin;
     // Mix it up inside sections: upside-down runs and mini runs, two bars at a time.
     auto modeAt = [&](double t) { Mode m = Mode::Cube; for (auto const& k : out.modes) if (k.t <= t) m = k.mode; return m; };
+    // A flipped stretch takes two gravity portals.
+    unsigned const flips = unsigned(std::clamp(lean(34, learned.gravityPerSecond * beat * 8 / 2 * 100), 5., 70.));
+    unsigned const minis = unsigned(std::clamp(lean(25, learned.mini * 100), 0., 60.));
     for (double a = first + beat * 8; a + beat * 8 < out.end; a += beat * 8) {
         double from = clearOfHolds(a, out.taps), to = clearOfHolds(a + beat * 8 - 0.3, out.taps);
         bool sameMode = std::none_of(out.modes.begin(), out.modes.end(), [&](ModeMark const& m) { return m.t > a - 0.3 && m.t < to + 0.2; });
         if (a < beat || !sameMode || to - from < beat * 3) continue;
         Mode m = modeAt(a);
         unsigned roll = rng() % 100;
-        if ((m == Mode::Cube || m == Mode::Robot) && roll < 34) {
+        if ((m == Mode::Cube || m == Mode::Robot) && roll < flips) {
             out.twists.push_back({from, Twist::FlipUp});
             out.twists.push_back({to, Twist::FlipDown});
-        } else if (roll > 74 && m != Mode::Wave) { // a mini wave is steeper than slopes go
+        } else if (roll >= 100 - std::min(minis, 100 - flips) && m != Mode::Wave) { // a mini wave is steeper than slopes go
 
             out.twists.push_back({from, Twist::Mini});
             out.twists.push_back({to, Twist::Big});
@@ -185,12 +213,25 @@ Timeline makeTimeline(Take const& take, Analysis const& song, double songStart, 
     }
     std::stable_sort(out.twists.begin(), out.twists.end(), [](Twist const& a, Twist const& b) { return a.t < b.t; });
 
+    // Real levels say how much of a level goes at each speed; the song says which parts those are.
+    std::vector<double> ranks;
+    for (auto const& s : sections) ranks.push_back(0.55 * s.energy + 0.45 * std::min(1.0, s.rate / 6));
+    std::sort(ranks.begin(), ranks.end());
     int speed = 1;
     if (!cfg.autoSpeed) {
         if (cfg.fixedSpeed != 1) out.speeds.push_back({0, cfg.fixedSpeed});
     } else for (auto const& s : sections) {
         double score = 0.55 * s.energy + 0.45 * std::min(1.0, s.rate / 6) + (song.bpm > 150 ? 0.08 : 0);
         int want = score < 0.15 ? 0 : score < 0.5 ? 1 : score < 0.68 ? 2 : score < 0.85 ? 3 : 4;
+        if (learned.trust > 0) {
+            double const mine = 0.55 * s.energy + 0.45 * std::min(1.0, s.rate / 6);
+            double const below = double(std::lower_bound(ranks.begin(), ranks.end(), mine - 1e-9) - ranks.begin()), same = double(std::upper_bound(ranks.begin(), ranks.end(), mine + 1e-9) - ranks.begin()) - below;
+            double rank = (below + same / 2) / double(ranks.size());
+            int theirs = 0;
+            for (; theirs < 4 && (rank -= learned.speeds[size_t(theirs)]) > 0; ++theirs) {}
+            int const mix = int(std::lround(lean(want, theirs)));
+            if (mix != want) { want = mix; if (want != speed) { out.speeds.push_back({clearOfHolds(s.a - 0.08, out.taps), want}); speed = want; } continue; }
+        }
         if (want == speed) continue;
         // Only when the song really moves: small wobbles in loudness are no reason to change speed.
         double const edge[] = {0, 0.15, 0.5, 0.68, 0.85, 9};

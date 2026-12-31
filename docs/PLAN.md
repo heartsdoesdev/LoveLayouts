@@ -35,15 +35,16 @@ The mod never needs Python. It has the last export built in, and reads `config/h
 * Views and likes aren't stored.
 
 ## Difficulty
-From community counts of click windows (frames of 1/240 s) for 13 real levels, see `intelligence/seed/windows.json`.
-* Insane Demons and entry Extremes have about the same typical window (12 to 14 frames). What differs is how many tight clicks come each second.
+From community counts of click windows (frames of 1/240 s) for 18 real levels, see `intelligence/seed/windows.json`.
+* Insane Demons and entry Extremes have about the same typical window (about 14 frames). What differs is how many tight clicks come each second.
 * Top Extremes: about 7 frames, with 4 or more tight clicks a second.
 * Limits: counts stop at 10 to 20 frames, so typical windows are really a little wider than listed, most of all for easier levels. Two Insane Demons is a small sample. **Nothing measured was found for Hard Demon and below; those are design choices and marked `0` in the export.**
 
 ## Stages
 1. **Done in 0.8**: database, references, level/audio/video analysis, difficulty model, retrieval, export, generator aims at real tiers, windows vary per click and follow the song's intensity.
+   **Added in 0.9**: a page inside the mod (behind a password) that learns from any level the game can read: downloaded, saved, made here, by ID or from a `.gmd`. What it learns steers gamemodes and their order, section length, speeds, orbs, mini parts and gravity. Structures follow what was seen in seven showcase videos: brackets, facing posts, saw pairs, zigzag bands, two shape families per level.
 2. **Section plan**: before building, write down per part: role in the song, tier, modes, density, a motif. Repeated music repeats the clicks in another mode. Use Librosa-style sections in the mod too.
 3. **Moving objects**: move triggers with sine easing on scenery first, then on gates. A gate may only move if the test run and the early/late checks pass at every phase of the movement, and it needs a visible track.
 4. **Pattern library**: per mode, taken from studied levels as shapes with measured windows; chosen by retrieval, never copied whole.
 5. **Learning from results**: match %, windows and your verdict on each layout go back in as records.
-6. **Dashboard**.
+6. **Dashboard**: started as the page in the mod.

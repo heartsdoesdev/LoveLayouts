@@ -4,6 +4,7 @@
 #include "../src/core/Dressing.hpp"
 #include "../src/core/Rhythm.hpp"
 #include "../src/core/Knowledge.hpp"
+#include "../src/core/Library.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -216,7 +217,39 @@ static void run(char const* name, Mode m, std::vector<Tap> taps, double diff, bo
         tried ? 100 * needed / tried : 0, secret, heap, made.fixed.size(), extra.size(), moved, drift, buildHits);
 }
 
+static std::string levelText(std::vector<std::pair<int, float>> v, char const* head = "kA2,0,kA3,0,kA4,0") { std::string s = head; for (auto [i, x] : v) s += ";1," + std::to_string(i) + ",2," + std::to_string(x) + ",3,105,13,1"; for (int i = 0; i < 20; ++i) s += ";1,1,2,0,3,15"; return s + ";"; }
+static void learning() {
+    CHECK(sha256("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" && sha256("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        && sha256("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq") == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1", "sha256");
+    CHECK(scramble("a", "word", 9) != scramble("b", "word", 9) && scramble("a", "word", 9) != scramble("a", "Word", 9), "salt");
+    float const v = 311.58f; Reference r; r.id = "t"; r.name = "Test"; r.at = .8f;
+    // 2 s of cube with one yellow, ship through a portal with a black orb in it, 3x halfway, mini ball at the end
+    auto why = measureLevel(levelText({{36, v}, {13, 2 * v}, {1330, 2 * v}, {203, 3 * v}, {47, 3 * v + 468}, {101, 3 * v + 468}, {84, 3 * v + 468 * 3}}), r);
+    CHECK(why.empty(), "%s", why.c_str());
+    CHECK(std::abs(r.seconds - 6) < .01 && std::abs(r.modeSeconds[1] - 2) < .01 && std::abs(r.modeSeconds[2] - 2) < .01 && std::abs(r.modeSeconds[5] - 2) < .01, "times %.2f %.2f %.2f %.2f", r.seconds, r.modeSeconds[1], r.modeSeconds[2], r.modeSeconds[5]);
+    CHECK(r.changes[1][2] == 1 && r.changes[2][5] == 1 && r.portalOrbs == 1 && r.orbs[1][OrbKYellow] == 1 && r.orbs[2][OrbKBlack] == 1 && r.orbs[5][OrbKBlue] == 1, "counts");
+    CHECK(std::abs(r.speedSeconds[3] - 3) < .01 && std::abs(r.miniSeconds - 2) < .01 && r.sections == 3, "speed %.2f mini %.2f", r.speedSeconds[3], r.miniSeconds);
+    for (auto t : {std::string(), std::string("nonsense"), std::string(";;;;1,,2;1;,,,;1,x,2,y"), levelText({{36, 1}}), levelText({{36, v}, {13, 2 * v}, {1330, 2 * v}, {203, 3 * v}, {47, 9 * v}}, "kA22,1")}) { Reference q; CHECK(!measureLevel(t, q).empty(), "accepted junk"); }
+    std::string gn, gp; CHECK(readGmd("<d><k>k2</k><s>My level</s><k>k4</k><s>H4sIAAA</s></d>", gn, gp) && gn == "My level" && gp == "H4sIAAA" && !readGmd("<k>k4</k><s>cut off", gn, gp) && !readGmd("", gn, gp), "gmd");
+    Library l; r.name = "Tab\there\nand there"; CHECK(l.add(r) && !l.add(r) && l.all().size() == 1, "twice");
+    l.find("t")->on = false; Reference other = r; other.id = "u"; l.add(other); l.remove("u");
+    Library m; CHECK(m.load(l.save()) && m.save() == l.save() && !m.all()[0].on && m.merge(l.save()) == 0, "save and load");
+    Library o; o.add(other); CHECK(m.merge(o.save()) == 0, "a removed level came back"); m.add(other); CHECK(m.all().size() == 2, "adding again by hand");
+    auto const before = m.save(); for (std::string t : {"", "x", "lovelayouts-library 2", "lovelayouts-library 1\nlevel\tz"}) CHECK(!m.load(t) && m.save() == before, "bad file replaced a good one");
+    CHECK(l.style(.8).trust == 0, "switched off but still used"); l.find("t")->on = true;
+    CHECK(l.style(.8).trust > .49 && l.style(.8).trust < .51 && l.style(0).trust == 0, "one level at %.2f", l.style(.8).trust);
+    // and it has to make a difference: the same taps, before and after learning from a level that's nothing but ball and UFO
+    std::vector<Tap> taps; for (int i = 0; i < 300; ++i) taps.push_back({1 + i * .3, .06});
+    auto count = [&] { std::array<double, 9> n{}; for (uint32_t s = 1; s <= 30; ++s) { Settings c; c.seed = s; c.difficulty = .8; Take k; k.taps = taps; k.end = 92; auto line = makeTimeline(k, song(140), 0, c);
+        for (size_t i = 0; i < line.modes.size(); ++i) n[size_t(line.modes[i].mode)] += (i + 1 < line.modes.size() ? line.modes[i + 1].t : line.end) - line.modes[i].t; } double sum = 0; for (double x : n) sum += x; for (double& x : n) x /= sum; return n; };
+    auto a = count(); std::vector<std::pair<int, float>> only; for (int i = 1; i < 40; ++i) only.push_back({i % 2 ? 47 : 111, i * v});
+    for (int i = 0; i < 4; ++i) { Reference q; q.id = "ballufo" + std::to_string(i); q.name = "x"; q.at = .8f; CHECK(measureLevel(levelText(only), q).empty(), "ball and ufo"); library().add(q); }
+    auto b = count(); std::printf("ball and UFO share before %.0f%%, after learning %.0f%%\n", 100 * (a[4] + a[5]), 100 * (b[4] + b[5]));
+    CHECK(b[4] + b[5] > .75 && b[4] + b[5] > a[4] + a[5] + .2, "learning changed nothing"); library() = {};
+}
+
 int main() {
+    learning();
     for (double bpm : {90., 128., 140., 174.}) { // tempo detection on a synthetic beat
         int sr = 44100; std::vector<float> a(sr * 40); std::mt19937 r(3); double off = .21;
         for (size_t i = 0; i < a.size(); ++i) a[i] = .02f * (float(r() % 2000) / 1000 - 1);
@@ -243,6 +276,12 @@ int main() {
     run("auto tight", Mode::Auto, human, .9); run("auto", Mode::Auto, human, .5); run("auto fast", Mode::Auto, every(.5, .05, 150), .8);
     run("ship holds", Mode::Ship, every(1.5, .28, 100), .5); run("wave holds", Mode::Wave, every(1, .21, 120), .5);
     nudge = 2; puts("-- with landing nudges"); for (double d : {0., .5, 1.}) { run("cube", Mode::Cube, human, d); run("robot", Mode::Robot, human, d); run("auto", Mode::Auto, human, d); } nudge = 0;
+    puts("-- having learned from a level");
+    { Reference q; q.id = "all"; q.name = "x"; q.at = .7f; std::vector<std::pair<int, float>> v; int ps[] = {13, 12, 660, 12, 111, 47, 745, 1331, 1933, 12}, os[] = {1330, 84, 1022, 36, 1330}; for (int i = 1; i < 80; ++i) { v.push_back({ps[i % 10], i * 300.f}); v.push_back({os[i % 5], i * 300.f + 100}); if (i % 9 == 0) v.push_back({i % 2 ? 203 : 202, i * 300.f + 50}); if (i % 6 == 0) v.push_back({i % 4 ? 101 : 99, i * 300.f + 60}); }
+      measureLevel(levelText(v), q); library().add(q); nudge = 2; for (double d : {.5, .7, .9}) run("learned", Mode::Auto, human, d); nudge = 0; library() = {}; }
+    puts("-- with the levels that come with the mod");
+    if (FILE* f = fopen("resources/library.txt", "rb")) { std::string s(1 << 20, 0); s.resize(fread(s.data(), 1, s.size(), f)); fclose(f); CHECK(library().merge(s) == 1, "built-in library");
+        nudge = 2; for (double d : {.6, .8, 1.}) { run("shipped", Mode::Auto, human, d); run("shipped8", Mode::Auto, every(.5, .05, 150), d); } nudge = 0; library() = {}; }
     puts("-- random seeds"); for (uint32_t s = 2; s < 42; ++s) { std::mt19937 q(s); std::vector<Tap> v; double at = .8;
         for (int i = 0; i < 120; ++i) { double d = q() % 6 == 0 ? .5 : .06; v.push_back({at, d}); at += d + .12 + (q() % 90) / 100.; }
         run("mix", Mode(s % 9), v, (s % 5) / 4., false, s); }

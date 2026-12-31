@@ -37,8 +37,8 @@ def model(k):
     rows = [r for r in k.find(category="timing", tags=["windows"], status="measured", limit=1000) if "possibly impossible" not in r.description]
     groups = {"insane": [r for r in rows if r.tier == "insane demon"]}
     ext = sorted((r for r in rows if r.tier == "extreme demon"), key=lambda r: r.data["pressure"])
-    cut = len(ext) // 2
-    groups["extreme"], groups["top"] = ext[:cut], ext[cut:]
+    # There's a clear gap between ordinary extremes and the ones made to be the hardest.
+    groups["extreme"], groups["top"] = [r for r in ext if r.data["pressure"] < .15], [r for r in ext if r.data["pressure"] >= .15]
     out = {}
     for name, rs in groups.items():
         if not rs: continue

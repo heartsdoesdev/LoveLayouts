@@ -13,7 +13,9 @@ constexpr double kLongHold = 0.3; // holds longer than this want a dash orb
 }
 
 LiveBuilder::LiveBuilder(Timeline timeline, Settings cfg, Rerolls rerolls)
-    : m_line(std::move(timeline)), m_cfg(cfg), m_rerolls(std::move(rerolls)), m_rng(cfg.seed), m_ideas(cfg.seed) {}
+    : m_line(std::move(timeline)), m_cfg(cfg), m_rerolls(std::move(rerolls)), m_rng(cfg.seed), m_ideas(cfg.seed) {
+    m_learned = library().style(cfg.difficulty);
+}
 
 void LiveBuilder::put(Step& out, Put p) {
     out.puts.push_back(p);
@@ -66,7 +68,18 @@ void LiveBuilder::placeOrb(Step& out, PlayerSample const& p, Tap const& tap) {
     constexpr int ideas[6][2] = {{J, J}, {J, K}, {B, B}, {G, G}, {J, B}, {G, B}};
     int const ph = phrase(p.t);
     if (ph != m_orbPhrase) { m_orbPhrase = ph; m_orbIndex = 0; }
-    int const pick = m_lifted && m_cfg.difficulty > 0.15 ? phraseChoice(m_ideas, ph, 21, 6) : 0;
+    int pick = m_lifted && m_cfg.difficulty > 0.15 ? phraseChoice(m_ideas, ph, 21, 6) : 0;
+    if (m_learned.trust > 0 && pick >= 0 && m_lifted && m_cfg.difficulty > 0.15) {
+        // Ideas made of the orbs real levels use in this gamemode come up more.
+        auto const& row = m_learned.orbs[size_t(p.mode)];
+        auto often = [&](int o) { return o == J ? row[OrbKYellow] + row[OrbKPink] + row[OrbKRed] : o == B ? row[OrbKBlue] : o == G ? row[OrbKGreen] : row[OrbKBlack]; };
+        float chance[6], sum = 0;
+        for (int i = 0; i < 6; ++i) { chance[i] = often(ideas[i][0]) + often(ideas[i][1]); sum += chance[i]; }
+        if (sum > 0) {
+            float roll = float(phraseChoice(m_ideas, ph, 21, 1000)) / 1000;
+            for (pick = 0; pick < 5; ++pick) if ((roll -= (1 - m_learned.trust) / 6 + m_learned.trust * chance[pick] / sum) < 0) break;
+        }
+    }
     int orb = ideas[pick][m_orbIndex++ % 2];
     if (orb == J) orb = jump;
     // Unless that would leave the lane.
