@@ -1,0 +1,49 @@
+# LoveLayouts Intelligence: plan
+
+## What was already there
+| Part | Where | State |
+|---|---|---|
+| Song import, tempo and energy | `src/Project.cpp`, `src/core/Rhythm.cpp` | works; tempo tested on synthetic songs |
+| Click recording, gamemode keys | `src/ui/TapScreen.cpp` | works |
+| Plan of modes, speeds and twists | `src/core/Plan.cpp` | works; rules, no knowledge |
+| Route through GD's own physics | `src/core/Builder.cpp`, `src/Runner.cpp` | works since 0.7.1; three steps: route, platforms, test run |
+| Structures and timing gates | `src/core/Dressing.cpp` | works; every gate has a measured click window |
+| Automatic playtest and repair | `src/Runner.cpp` | works; bot run, retries, log |
+| Moving objects | nowhere | missing |
+
+The generator is kept. The new part sits next to it.
+
+## Shape
+```
+videos, songs, .gmd levels, notes
+        |  study / note / seed
+intelligence/  (Python, runs on your computer, not in the game)
+   references   levels.py   video.py   audio.py   difficulty.py
+        \          |           |          |          /
+                 knowledge.db  (SQLite)  -- find, fix, conflicts
+        |  export
+knowledge.txt / KnowledgeText.hpp      <- the only thing that crosses over
+        |
+src/core/Knowledge.cpp -> Dressing, Builder, menu
+```
+The mod never needs Python. It has the last export built in, and reads `config/hearts.lovelayouts/knowledge.txt` instead when that exists.
+
+## How knowledge is trusted
+* `claim`: somebody says so. `observation`: worked out from a picture or a song. `measured`: counted from data. `verified`: checked by a person; nothing gets this by itself. `rejected`: kept, but never returned.
+* Hearing something again from the same source changes nothing. More sources raise confidence to 90% at most.
+* Two records with clearly different numbers for the same thing are listed under `conflicts`.
+* Views and likes aren't stored.
+
+## Difficulty
+From community counts of click windows (frames of 1/240 s) for 13 real levels, see `intelligence/seed/windows.json`.
+* Insane Demons and entry Extremes have about the same typical window (12 to 14 frames). What differs is how many tight clicks come each second.
+* Top Extremes: about 7 frames, with 4 or more tight clicks a second.
+* Limits: counts stop at 10 to 20 frames, so typical windows are really a little wider than listed, most of all for easier levels. Two Insane Demons is a small sample. **Nothing measured was found for Hard Demon and below; those are design choices and marked `0` in the export.**
+
+## Stages
+1. **Done in 0.8**: database, references, level/audio/video analysis, difficulty model, retrieval, export, generator aims at real tiers, windows vary per click and follow the song's intensity.
+2. **Section plan**: before building, write down per part: role in the song, tier, modes, density, a motif. Repeated music repeats the clicks in another mode. Use Librosa-style sections in the mod too.
+3. **Moving objects**: move triggers with sine easing on scenery first, then on gates. A gate may only move if the test run and the early/late checks pass at every phase of the movement, and it needs a visible track.
+4. **Pattern library**: per mode, taken from studied levels as shapes with measured windows; chosen by retrieval, never copied whole.
+5. **Learning from results**: match %, windows and your verdict on each layout go back in as records.
+6. **Dashboard**.

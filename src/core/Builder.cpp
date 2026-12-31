@@ -1,4 +1,5 @@
 #include "Builder.hpp"
+#include "Knowledge.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -360,7 +361,7 @@ void LiveBuilder::tick(PlayerSample const& p, Step& out) {
         ++m_tap;
         // Tighter layouts take more of their clicks in mid-air.
         // But never too many in a row: touching a block puts everyone back in the same place.
-        int const most = m_cfg.difficulty < 0.34 ? 1 : m_cfg.difficulty < 0.67 ? 2 : 3;
+        int const most = m_cfg.difficulty < 0.34 ? 1 : m_cfg.difficulty < 0.67 ? 2 : std::min(3, knowledge().orbsInARow);
         m_airTap = m_lifted && m_orbRun < most && int(m_rng() % 100) < 8 + 52 * m_cfg.difficulty;
     }
 }

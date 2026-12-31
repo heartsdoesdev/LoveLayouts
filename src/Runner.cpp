@@ -1,4 +1,5 @@
 #include "Runner.hpp"
+#include "core/Knowledge.hpp"
 #include <Geode/binding/Standalones.hpp>
 #include <algorithm>
 #include <cmath>
@@ -298,6 +299,7 @@ void Runner::ended() {
         if (m_real.size() > 10) m_path = std::move(m_real);
         dress(m_path, m_level, m_inputs, m_line, m_cfg);
         if (auto& w = m_level.windows; !w.empty()) {
+            m_report.tier = knowledge().closest(w, m_line.end);
             std::nth_element(w.begin(), w.begin() + ptrdiff_t(w.size() / 2), w.end());
             m_report.window = w[w.size() / 2] * 1000.0 / 240;
         }

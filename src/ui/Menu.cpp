@@ -1,6 +1,7 @@
 #include "Menu.hpp"
 #include "../Project.hpp"
 #include "../Runner.hpp"
+#include "../core/Knowledge.hpp"
 #include "Look.hpp"
 #include "TapScreen.hpp"
 #include <Geode/binding/StartPosObject.hpp>
@@ -9,7 +10,18 @@ using namespace geode::prelude;
 
 static void info(char const* title, std::string const& text) { FLAlertLayer::create(title, text, "OK")->show(); }
 
+// A newer export from LoveLayouts Intelligence can be dropped into the mod's config folder.
+static void loadKnowledge() {
+    static bool done = false;
+    if (std::exchange(done, true)) return;
+    auto text = geode::utils::file::readString(Mod::get()->getConfigDir() / "knowledge.txt");
+    if (!text) return;
+    if (love::useKnowledge(text.unwrap())) log::info("using knowledge.txt from the config folder");
+    else log::warn("knowledge.txt in the config folder can't be read, using the built-in one");
+}
+
 void LoveMenu::open(LevelEditorLayer* editor) {
+    loadKnowledge();
     auto ret = new LoveMenu();
     if (!ret->init(editor)) { delete ret; return; }
     ret->autorelease();
@@ -112,18 +124,22 @@ bool LoveMenu::init(LevelEditorLayer* editor) {
     this->toggle("Auto speed", {330, 122}, p.cfg.autoSpeed);
     this->toggle("Snap to beat", {238, 102}, p.cfg.snap);
     this->toggle("Watch build", {330, 102}, p.watchBuild);
-    auto easy = look::label("Roomy", .26f, look::soft), hard = look::label("Tight", .26f, look::soft);
-    easy->setPosition({246, 78});
-    hard->setPosition({394, 78});
+    auto easy = look::label("Easy", .26f, look::soft), hard = look::label("Extreme", .26f, look::soft);
+    easy->setPosition({243, 82});
+    hard->setPosition({396, 82});
+    m_tier = look::label("", .3f, look::soft);
+    m_tier->setPosition({319, 69});
+    m_mainLayer->addChild(m_tier);
+    this->showTier();
     m_mainLayer->addChild(easy);
     m_mainLayer->addChild(hard);
-    auto slider = SliderNode::create([](auto*, float v) { Project::get().cfg.difficulty = v; });
+    auto slider = SliderNode::create([this](auto*, float v) { Project::get().cfg.difficulty = v; this->showTier(); });
     slider->setMin(0);
     slider->setMax(1);
     slider->setValue(float(p.cfg.difficulty));
-    limitNodeSize(slider, {108, 30}, 1, .1f);
+    limitNodeSize(slider, {104, 30}, 1, .1f);
     slider->setAnchorPoint({.5f, .5f});
-    slider->setPosition({320, 78});
+    slider->setPosition({318, 82});
     m_mainLayer->addChild(slider);
 
     this->button("Generate", {215, 36}, {124, 34}, true, [this] { this->generate(); });
@@ -142,6 +158,11 @@ bool LoveMenu::init(LevelEditorLayer* editor) {
     this->refresh();
     if (!p.analyzed && !p.songPath.empty()) this->analyzeSong();
     return true;
+}
+
+void LoveMenu::showTier() {
+    auto const t = love::knowledge().at(Project::get().cfg.difficulty);
+    m_tier->setString(fmt::format("{}, about {:.0f} ms a click", t.name, t.typical * 1000 / 240).c_str());
 }
 
 void LoveMenu::onExit() {
@@ -239,7 +260,7 @@ void LoveMenu::run() {
         LoveMenu::open(editor);
         if (r.stopped) return info("Stopped", r.objects ? "The test run was stopped early. The layout was kept, but it isn't fully checked." : "The build was stopped, so nothing was added.");
         std::string text = fmt::format("<cp>{}</c> taps became <cp>{}</c> objects.\nThe test run followed the plan <cp>{:.0f}%</c> of the way.", r.taps, r.objects, r.match);
-        if (r.window > 0) text += fmt::format("\nTypical click window: <cp>{:.0f} ms</c>.", r.window);
+        if (r.window > 0) text += fmt::format("\nTypical click window: <cp>{:.0f} ms</c>. Closest to: <cp>{}</c> (estimate).", r.window, r.tier);
         if (r.removed) text += fmt::format("\n{} pieces that got in the way were removed.", r.removed);
         if (r.match < 97) text += "\n<cy>Part of it drifts off course. Generate again for a different version, or fix that spot by hand.</c>";
         info("Layout ready", text);

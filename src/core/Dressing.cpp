@@ -1,4 +1,5 @@
 #include "Dressing.hpp"
+#include "Knowledge.hpp"
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -28,10 +29,10 @@ class Dresser {
 public:
     Dresser(std::vector<PlayerSample> const& path, std::vector<Put> const& live, std::vector<InputEvent> const& inputs,
         Timeline const& line, Settings const& cfg)
-        : m_path(path), m_inputs(inputs), m_line(line), m_cfg(cfg), m_d(float(std::clamp(cfg.difficulty, 0.0, 1.0))) {
-        // Clearances fall off exponentially: 48 units when roomy, 11 in the middle, 2.5 when tight.
-        m_margin = 48.f * std::pow(2.5f / 48.f, m_d);
-        m_target = int(std::lround(44 * std::pow(3 / 44.0, m_d)));
+        : m_path(path), m_inputs(inputs), m_line(line), m_cfg(cfg) {
+        // Platforms follow the typical click of the chosen tier. Each gate then gets a window of its own.
+        m_d = tightness(sideOf(knowledge().window(cfg.difficulty, .5)));
+        aim(knowledge().window(cfg.difficulty, .5));
         m_space = 70.f + (20.f - 70.f) * m_d;
         m_look = int(cfg.seed % 4);
         for (size_t i = 0; i < path.size(); ++i) {
@@ -92,6 +93,22 @@ public:
 private:
     struct Edge { float first = 1e9f, second = -1e9f; }; // lowest and highest the player gets in a column
     struct Event { int at; float speed, vy; int limit; bool flying; float bend = 0; };
+
+    // A window of so many frames is half early and half late, with the right moment in the middle.
+    static float sideOf(float window) { return std::max(1.f, (window + 1) / 2); }
+    // 0 for 44 ticks to either side, 1 for 3. Every other measure follows from this one.
+    static float tightness(float side) { return std::clamp(std::log(44 / side) / std::log(44 / 3.f), 0.f, 1.15f); }
+    void aim(float window) {
+        float const side = sideOf(window);
+        m_target = std::max(1, int(std::lround(side)));
+        m_margin = 48.f * std::pow(2.5f / 48.f, tightness(side)); // clearances fall off exponentially with it
+    }
+    // Real levels mix tight clicks with looser ones. Which is which repeats with the phrases,
+    // and the loud parts of the song get more of the tight ones.
+    float windowFor(double t, int nth) const {
+        float const roll = float(idea(t, 200 + nth % 8, 11)) / 10;
+        return knowledge().window(m_cfg.difficulty, std::clamp(roll * .8f + .1f + (.5f - m_line.heatAt(t)) * .5f, 0.f, 1.f));
+    }
 
     static int col(float x) { return int(std::floor(x / kCell)); }
     int idea(double t, int salt, int n) const {
@@ -483,11 +500,14 @@ private:
     }
 
     void gates() {
-        int number = 0;
+        int number = 0, phrase = -1000, nth = 0;
         for (auto const& e : events()) {
             ++number;
             auto const& p = m_path[e.at];
             if (p.y - p.half < kGround + 5) continue; // still on the run-up
+            int const ph = int(std::floor((p.t - m_line.origin) / (m_line.beat * 8)));
+            if (ph != phrase) { phrase = ph; nth = 0; }
+            aim(windowFor(p.t, nth++));
             for (int sign : {1, -1}) {
                 int const now = window(e, sign);
                 if (now <= m_target) continue;

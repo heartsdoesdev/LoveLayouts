@@ -1,0 +1,605 @@
+{
+ "sources": {
+  "kirefyx": {
+   "title": "How To Make EXTREME DEMON Gameplay In Geometry Dash (Kirefyx)",
+   "url": "https://www.youtube.com/watch?v=koVnw0d2SR8",
+   "how": "transcript"
+  },
+  "gdcs": {
+   "title": "Make GOOD LAYOUTS in Geometry Dash! (Geometry Dash Creator School)",
+   "url": "https://www.youtube.com/watch?v=Se2KWB1XgfE",
+   "how": "transcript"
+  },
+  "colon": {
+   "title": "How to Make Less Annoying Gameplay in Geometry Dash (GD Colon)",
+   "url": "https://www.youtube.com/watch?v=Q56X4-blZT8",
+   "how": "transcript"
+  },
+  "zerosr": {
+   "title": "How to Add PRO Level Sync in Your Layouts (ZeroSR)",
+   "url": "https://www.youtube.com/watch?v=u4_WgBPo5fk",
+   "how": "transcript, first part"
+  },
+  "razor": {
+   "title": "How to Make (Actually) GOOD GAMEPLAY in Geometry Dash (SecretRazorZ)",
+   "url": "https://www.youtube.com/watch?v=X0h-bhSimcI",
+   "how": "transcript"
+  },
+  "howd": {
+   "title": "How to make actually GOOD gameplay (How-D)",
+   "url": "https://www.youtube.com/watch?v=Y7R3YMBK2j4",
+   "how": "transcript"
+  },
+  "reddit": {
+   "title": "What makes good extreme demon gameplay? (r/geometrydash)",
+   "url": "https://reddit.com/r/geometrydash/comments/1v2hncn/what_makes_good_extreme_demon_gameplay",
+   "how": "search excerpt only"
+  },
+  "fps": {
+   "title": "Is a lower framerate easier to play on? (r/geometrydash)",
+   "url": "https://reddit.com/r/geometrydash/comments/1nrpgdw/technically_speaking_isnt_a_lower_framerate",
+   "how": "search excerpt only"
+  }
+ },
+ "records": [
+  {
+   "source": "kirefyx",
+   "category": "difficulty",
+   "name": "Extreme demons vary more than any other tier",
+   "description": "The jump from the easiest extreme to the hardest is bigger than from Stereo Madness to the easiest extreme, so aim at a part of the tier, not at 'extreme'.",
+   "mode": null,
+   "tier": "extreme demon",
+   "confidence": 0.55,
+   "tags": [
+    "calibration"
+   ],
+   "data": {}
+  },
+  {
+   "source": "kirefyx",
+   "category": "difficulty",
+   "name": "Two to three clicks a second in extremes",
+   "description": "Average input rate to aim for, higher for harder ones.",
+   "mode": null,
+   "tier": "extreme demon",
+   "confidence": 0.55,
+   "tags": [
+    "density",
+    "cps"
+   ],
+   "data": {
+    "about": "extreme clicks per second",
+    "value": 2.5
+   }
+  },
+  {
+   "source": "kirefyx",
+   "category": "timing",
+   "name": "Delayed orbs",
+   "description": "Orbs that are hit late in their range, each with a different delay, chained together.",
+   "mode": "cube",
+   "tier": "extreme demon",
+   "confidence": 0.55,
+   "tags": [
+    "orbs"
+   ],
+   "data": {}
+  },
+  {
+   "source": "kirefyx",
+   "category": "mode",
+   "name": "Mini cube for faster orbs",
+   "description": "A mini cube falls faster, so orbs come quicker. Switching between sizes adds complexity.",
+   "mode": "cube",
+   "tier": "extreme demon",
+   "confidence": 0.55,
+   "tags": [
+    "mini",
+    "orbs"
+   ],
+   "data": {}
+  },
+  {
+   "source": "kirefyx",
+   "category": "mode",
+   "name": "Ship gaps of a block or less",
+   "description": "One block gaps for a normal ship, two blocks lined with flat spikes for a mini one. Mix in diagonals, orbs and portals rather than flying straight all the time.",
+   "mode": "ship",
+   "tier": "extreme demon",
+   "confidence": 0.55,
+   "tags": [
+    "corridor",
+    "spacing"
+   ],
+   "data": {
+    "about": "extreme ship gap blocks",
+    "value": 1
+   }
+  },
+  {
+   "source": "kirefyx",
+   "category": "transition",
+   "name": "Little time to adjust out of a portal",
+   "description": "Hard ship parts start right after the portal, so control has to be regained at once.",
+   "mode": "ship",
+   "tier": "extreme demon",
+   "confidence": 0.55,
+   "tags": [
+    "portals"
+   ],
+   "data": {}
+  },
+  {
+   "source": "kirefyx",
+   "category": "mode",
+   "name": "Fast wave",
+   "description": "Wave gets much harder with speed. Three times speed or more for extremes, tight corners, gravity portals in the middle.",
+   "mode": "wave",
+   "tier": "extreme demon",
+   "confidence": 0.55,
+   "tags": [
+    "speed",
+    "corridor"
+   ],
+   "data": {
+    "about": "extreme wave speed",
+    "value": 3
+   }
+  },
+  {
+   "source": "kirefyx",
+   "category": "mode",
+   "name": "Tiny robot jumps",
+   "description": "Small precise jumps under low ceilings, with a long one now and then.",
+   "mode": "robot",
+   "tier": "extreme demon",
+   "confidence": 0.55,
+   "tags": [
+    "precision"
+   ],
+   "data": {}
+  },
+  {
+   "source": "kirefyx",
+   "category": "mode",
+   "name": "Light taps on spider and ball",
+   "description": "Orbs that must be tapped and not held, next to ones that must be held.",
+   "mode": "spider",
+   "tier": "extreme demon",
+   "confidence": 0.55,
+   "tags": [
+    "orbs"
+   ],
+   "data": {}
+  },
+  {
+   "source": "kirefyx",
+   "category": "mode",
+   "name": "UFO that makes you wait",
+   "description": "Sometimes flap straight after an orb, sometimes wait. Black orbs for fast tight inputs.",
+   "mode": "ufo",
+   "tier": "extreme demon",
+   "confidence": 0.55,
+   "tags": [
+    "orbs"
+   ],
+   "data": {}
+  },
+  {
+   "source": "kirefyx",
+   "category": "mode",
+   "name": "Swing needs orbs",
+   "description": "Corridors with plenty of orbs, black ones above all. Clicks have to be planned well ahead.",
+   "mode": "swing",
+   "tier": "extreme demon",
+   "confidence": 0.55,
+   "tags": [
+    "orbs"
+   ],
+   "data": {}
+  },
+  {
+   "source": "kirefyx",
+   "category": "pattern",
+   "name": "Uneven doors",
+   "description": "Doors that aren't symmetrical are harder and take learning.",
+   "mode": null,
+   "tier": "extreme demon",
+   "confidence": 0.55,
+   "tags": [
+    "doors"
+   ],
+   "data": {}
+  },
+  {
+   "source": "gdcs",
+   "category": "structure",
+   "name": "Speed follows the song",
+   "description": "0.5x to 1x for pre-drops and quiet parts, 3x to 4x for the drop, 2x for what's in between.",
+   "mode": null,
+   "tier": null,
+   "confidence": 0.55,
+   "tags": [
+    "speed",
+    "music",
+    "drop"
+   ],
+   "data": {}
+  },
+  {
+   "source": "gdcs",
+   "category": "mode",
+   "name": "Which modes suit which part",
+   "description": "Cube, spider and UFO for fast snappy parts; robot, ball and ship for slightly slower ones; wave where position has to be managed all the time.",
+   "mode": null,
+   "tier": null,
+   "confidence": 0.55,
+   "tags": [
+    "choice"
+   ],
+   "data": {}
+  },
+  {
+   "source": "gdcs",
+   "category": "difficulty",
+   "name": "Speed cuts both ways",
+   "description": "Ship, cube and robot need less precision at high speed because their jumps get longer. Wave and spider need more, because their path is fixed.",
+   "mode": null,
+   "tier": null,
+   "confidence": 0.55,
+   "tags": [
+    "speed"
+   ],
+   "data": {}
+  },
+  {
+   "source": "gdcs",
+   "category": "readability",
+   "name": "No more than three or four orbs in a row",
+   "description": "Positions never reset in the air, so long orb chains get inconsistent. Put a platform in between.",
+   "mode": null,
+   "tier": null,
+   "confidence": 0.55,
+   "tags": [
+    "orbs",
+    "consistency"
+   ],
+   "data": {
+    "about": "orbs in a row",
+    "value": 4
+   }
+  },
+  {
+   "source": "gdcs",
+   "category": "transition",
+   "name": "Momentum makes transitions inconsistent",
+   "description": "Some modes carry momentum and some don't. Pads, slopes or teleports can put everyone in the same place.",
+   "mode": null,
+   "tier": null,
+   "confidence": 0.55,
+   "tags": [
+    "consistency",
+    "portals"
+   ],
+   "data": {}
+  },
+  {
+   "source": "gdcs",
+   "category": "difficulty",
+   "name": "Margin of error and click pattern",
+   "description": "Two things make gameplay hard: how much time each click allows, and how uneven the rhythm of the clicks is.",
+   "mode": null,
+   "tier": null,
+   "confidence": 0.55,
+   "tags": [
+    "model"
+   ],
+   "data": {}
+  },
+  {
+   "source": "gdcs",
+   "category": "difficulty",
+   "name": "Keep to one difficulty",
+   "description": "A level shouldn't jump from easy to impossible. Someone who starts an easy demon expects an easy demon throughout.",
+   "mode": null,
+   "tier": null,
+   "confidence": 0.55,
+   "tags": [
+    "consistency",
+    "balance"
+   ],
+   "data": {}
+  },
+  {
+   "source": "colon",
+   "category": "readability",
+   "name": "Every death should feel like the player's fault",
+   "description": "Fair and readable first. Hard means technical with less room for error, not a pile of gimmicks such as straight flying.",
+   "mode": null,
+   "tier": null,
+   "confidence": 0.55,
+   "tags": [
+    "fairness"
+   ],
+   "data": {}
+  },
+  {
+   "source": "colon",
+   "category": "transition",
+   "name": "Time to take in what's next",
+   "description": "Give a second or two after a big change before the next demanding part.",
+   "mode": null,
+   "tier": null,
+   "confidence": 0.55,
+   "tags": [
+    "portals",
+    "reaction"
+   ],
+   "data": {
+    "about": "transition breathing",
+    "value": "long"
+   }
+  },
+  {
+   "source": "colon",
+   "category": "readability",
+   "name": "Space portals out",
+   "description": "Two portals on top of each other can't both be read. Move one a little ahead.",
+   "mode": null,
+   "tier": null,
+   "confidence": 0.55,
+   "tags": [
+    "portals",
+    "spacing"
+   ],
+   "data": {}
+  },
+  {
+   "source": "colon",
+   "category": "readability",
+   "name": "No pads inside portals",
+   "description": "For ship and UFO they throw the player into the ceiling and can't be seen.",
+   "mode": null,
+   "tier": null,
+   "confidence": 0.55,
+   "tags": [
+    "portals",
+    "pads"
+   ],
+   "data": {}
+  },
+  {
+   "source": "colon",
+   "category": "movement",
+   "name": "Moving objects must be predictable",
+   "description": "They may not surprise the player in the path ahead. Show where they go with a track or some other sign.",
+   "mode": null,
+   "tier": null,
+   "confidence": 0.55,
+   "tags": [
+    "moving",
+    "fairness"
+   ],
+   "data": {}
+  },
+  {
+   "source": "colon",
+   "category": "readability",
+   "name": "Decoration must not look like a hazard",
+   "description": "Anything spike-shaped near the path needs to be clearly apart from real spikes.",
+   "mode": null,
+   "tier": null,
+   "confidence": 0.55,
+   "tags": [
+    "decoration"
+   ],
+   "data": {}
+  },
+  {
+   "source": "zerosr",
+   "category": "sync",
+   "name": "Three kinds of sync",
+   "description": "Click sync (clicks on notes), passive sync (portals, falling off, gravity changes on notes) and visual sync.",
+   "mode": null,
+   "tier": null,
+   "confidence": 0.55,
+   "tags": [
+    "music"
+   ],
+   "data": {}
+  },
+  {
+   "source": "zerosr",
+   "category": "sync",
+   "name": "Save something for later",
+   "description": "Keep the start simple when the song starts simple, then add sync points as instruments come in.",
+   "mode": null,
+   "tier": null,
+   "confidence": 0.55,
+   "tags": [
+    "music",
+    "progression"
+   ],
+   "data": {}
+  },
+  {
+   "source": "zerosr",
+   "category": "sync",
+   "name": "Same sound, same object",
+   "description": "Give a striking sound its own object every time it returns, and long notes something long such as a dash orb.",
+   "mode": null,
+   "tier": null,
+   "confidence": 0.55,
+   "tags": [
+    "music",
+    "motif",
+    "orbs"
+   ],
+   "data": {}
+  },
+  {
+   "source": "zerosr",
+   "category": "sync",
+   "name": "Patterns get broken at phrase ends",
+   "description": "Set up an alternating pattern, then change it where the melody ends differently.",
+   "mode": null,
+   "tier": null,
+   "confidence": 0.55,
+   "tags": [
+    "music",
+    "phrase"
+   ],
+   "data": {}
+  },
+  {
+   "source": "zerosr",
+   "category": "pattern",
+   "name": "Plan a few clicks ahead",
+   "description": "Shape a run of clicks as one movement. A pad can carry the player to where the next idea starts.",
+   "mode": null,
+   "tier": null,
+   "confidence": 0.55,
+   "tags": [
+    "flow",
+    "pads"
+   ],
+   "data": {}
+  },
+  {
+   "source": "razor",
+   "category": "pattern",
+   "name": "Use a mode before leaving it",
+   "description": "At least one jump or flap in each mode before switching again.",
+   "mode": null,
+   "tier": null,
+   "confidence": 0.55,
+   "tags": [
+    "portals"
+   ],
+   "data": {}
+  },
+  {
+   "source": "razor",
+   "category": "structure",
+   "name": "Keep the player moving up and down",
+   "description": "The path should hardly ever stay at one height.",
+   "mode": null,
+   "tier": null,
+   "confidence": 0.55,
+   "tags": [
+    "movement",
+    "path"
+   ],
+   "data": {}
+  },
+  {
+   "source": "razor",
+   "category": "structure",
+   "name": "Don't end at the drop",
+   "description": "After a drop comes a calmer part that fits the song.",
+   "mode": null,
+   "tier": null,
+   "confidence": 0.55,
+   "tags": [
+    "music",
+    "ending"
+   ],
+   "data": {}
+  },
+  {
+   "source": "razor",
+   "category": "structure",
+   "name": "Repeat the clicks, change the mode",
+   "description": "When the song repeats a part, keep its click pattern but play it in other gamemodes.",
+   "mode": null,
+   "tier": null,
+   "confidence": 0.55,
+   "tags": [
+    "music",
+    "variation"
+   ],
+   "data": {}
+  },
+  {
+   "source": "razor",
+   "category": "readability",
+   "name": "Never die to something you couldn't see",
+   "description": "Fast parts need more view ahead, by zooming out or shifting the camera.",
+   "mode": null,
+   "tier": null,
+   "confidence": 0.55,
+   "tags": [
+    "camera",
+    "speed"
+   ],
+   "data": {}
+  },
+  {
+   "source": "howd",
+   "category": "pattern",
+   "name": "Platforms are for resting",
+   "description": "Pauses in the clicks are best spent on a block, with spikes centred under jumps.",
+   "mode": null,
+   "tier": null,
+   "confidence": 0.55,
+   "tags": [
+    "platforms",
+    "spikes"
+   ],
+   "data": {}
+  },
+  {
+   "source": "howd",
+   "category": "transition",
+   "name": "Don't leave a wave on a click",
+   "description": "Everyone comes out somewhere different.",
+   "mode": "wave",
+   "tier": null,
+   "confidence": 0.55,
+   "tags": [
+    "portals",
+    "consistency"
+   ],
+   "data": {}
+  },
+  {
+   "source": "reddit",
+   "category": "difficulty",
+   "name": "Straight flying in moderation",
+   "description": "A short straight fly to make the player regain control is fine. Half a level of it isn't.",
+   "mode": "ship",
+   "tier": "extreme demon",
+   "confidence": 0.35,
+   "tags": [
+    "corridor"
+   ],
+   "data": {}
+  },
+  {
+   "source": "reddit",
+   "category": "transition",
+   "name": "No straight-into-it transitions that feel random",
+   "description": "Transitions should follow from the click before them.",
+   "mode": null,
+   "tier": "extreme demon",
+   "confidence": 0.3,
+   "tags": [
+    "portals"
+   ],
+   "data": {}
+  },
+  {
+   "source": "fps",
+   "category": "timing",
+   "name": "A 60 fps frame perfect is about four frames at 240",
+   "description": "Windows are best written down in time or in frames of 1/240 s, since the physics runs at 240 steps a second.",
+   "mode": null,
+   "tier": null,
+   "confidence": 0.5,
+   "tags": [
+    "frames"
+   ],
+   "data": {}
+  }
+ ]
+}

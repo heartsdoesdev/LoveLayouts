@@ -3,6 +3,7 @@
 #include "../src/core/Builder.hpp"
 #include "../src/core/Dressing.hpp"
 #include "../src/core/Rhythm.hpp"
+#include "../src/core/Knowledge.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -224,6 +225,13 @@ int main() {
         auto x = analyze(a, sr); double beat = 60 / bpm, e = std::remainder(x.firstBeat - off, beat);
         CHECK(std::abs(x.bpm - bpm) < .2, "wanted %.0f got %.2f", bpm, x.bpm); CHECK(std::abs(e) < .025, "%.0f beat off by %.3f", bpm, e);
         std::printf("bpm %.0f -> %.2f, beat error %.0f ms, %zu onsets\n", bpm, x.bpm, e * 1000, x.onsets.size());
+    }
+    {
+        auto const& k = knowledge(); CHECK(k.tiers.size() == 6 && k.orbsInARow == 4, "built-in knowledge didn't load");
+        for (double d = 0; d < 1; d += .05) { CHECK(k.window(d, .5) >= k.window(d + .05, .5) - .01, "windows grow at %.2f", d); CHECK(k.window(d, 0) < k.window(d, .5) && k.window(d, .5) < k.window(d, 1), "ranks at %.2f", d); }
+        CHECK(k.closest(std::vector<int>(700, 6), 174) == "Top Extreme" && k.closest({60, 70}, 60) == "below Insane Demon", "tiers");
+        Knowledge bad; for (auto t : {"", "version 1", "version 2\ntier 0 0 1 2 3 0 A\ntier 1 0 1 2 3 0 B", "version 1\ntier 0 0 5 2 3 0 A\ntier 1 0 1 2 3 0 B", "version 1\ntier 1 0 1 2 3 0 A\ntier 0 0 1 2 3 0 B", "version 1\ntier x"}) CHECK(!Knowledge::parse(t, bad), "accepted: %s", t);
+        CHECK(Knowledge::parse("version 1\r\nfuture thing 3\r\ntier 0 0 1 2 3 0 A\r\ntier 1 1 1 2 3 0.1 B\r\n", bad) && bad.tiers[1].name == "B", "newer file");
     }
     double const b = 60 / 140.;
     auto every = [&](double step, double dur, int n) { std::vector<Tap> v; for (int i = 0; i < n; ++i) v.push_back({1 + i * step * b, dur}); return v; };

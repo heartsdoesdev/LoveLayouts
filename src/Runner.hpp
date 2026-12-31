@@ -10,7 +10,7 @@
 class Runner {
 public:
     enum class Phase { Idle, Build, Settle, Check, Watch };
-    struct Report { size_t taps = 0, objects = 0, removed = 0; double match = 0, window = 0; bool stopped = false; };
+    struct Report { size_t taps = 0, objects = 0, removed = 0; double match = 0, window = 0; std::string tier; bool stopped = false; };
     using Done = std::function<void(Report)>;
 
     static Runner& get() { static Runner r; return r; }

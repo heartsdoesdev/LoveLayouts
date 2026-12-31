@@ -1,3 +1,6 @@
 build/
 *.geode
 core_tests
+*.db
+__pycache__/
+.pytest_cache/

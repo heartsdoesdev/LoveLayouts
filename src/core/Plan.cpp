@@ -71,6 +71,13 @@ Timeline makeTimeline(Take const& take, Analysis const& song, double songStart, 
         sections.push_back(s);
     }
 
+    if (!sections.empty()) {
+        auto [lo, hi] = std::minmax_element(sections.begin(), sections.end(), [](Section const& a, Section const& b) { return a.energy < b.energy; });
+        double const low = lo->energy, range = hi->energy - low;
+        // A song that's the same all the way through has no quiet parts to go easy in.
+        for (auto const& s : sections) out.heat.push_back({s.a, range > .12 ? float((s.energy - low) / range) : .5f});
+    }
+
     // Game modes. A number key pins a mode until the next key; 0 hands it back to auto.
     auto manual = take.modes;
     std::stable_sort(manual.begin(), manual.end(), [](ModeMark const& a, ModeMark const& b) { return a.t < b.t; });
