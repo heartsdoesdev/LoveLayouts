@@ -14,7 +14,9 @@ public:
 
     static Runner& get() { static Runner r; return r; }
 
-    void build(LevelEditorLayer* editor, love::Timeline line, love::Settings cfg, bool realTime, Done done);
+    // plan is asked for a fresh timeline on every attempt
+    using Planner = std::function<love::Timeline(love::Settings const&)>;
+    void build(LevelEditorLayer* editor, Planner plan, love::Settings cfg, bool realTime, Done done);
     void watch(Done done);
     void removeLayout();
     void editorClosed();
@@ -45,6 +47,7 @@ private:
     LevelEditorLayer* m_editor = nullptr;
     std::optional<love::LiveBuilder> m_builder;
     love::Timeline m_line;
+    Planner m_plan;
     love::Settings m_cfg;
     love::Step m_step;
     std::vector<geode::Ref<GameObject>> m_temp;

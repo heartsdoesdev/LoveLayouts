@@ -81,22 +81,42 @@ Timeline makeTimeline(Take const& take, Analysis const& song, double songStart, 
     };
     std::mt19937 rng(cfg.seed);
     std::vector<ModeMark> marks;
-    Mode last = Mode::Auto;
-    for (auto const& s : sections) {
-        Mode pick = Mode::Cube;
-        if (cfg.autoModes) {
-            std::vector<Mode> pool;
-            if (s.held > 0.35) pool = {Mode::Ship, Mode::Wave, Mode::Ship};
-            else if (s.rate > 4.5) pool = {Mode::Spider, Mode::Wave, Mode::Ufo};
-            else if (s.rate > 0.4) pool = {Mode::Cube, Mode::Ball, Mode::Robot, Mode::Ufo, Mode::Cube, Mode::Swing, Mode::Spider};
-            else pool = {Mode::Cube};
-            if (last == Mode::Auto && s.held <= 0.35 && s.rate <= 4.5) pool = {Mode::Cube};
-            pick = pool[rng() % pool.size()];
-            if (pick == last && pool.size() > 1)
-                for (auto m : pool) if (m != last) { pick = m; break; }
+    {
+        // How long a gamemode lasts: a few bars when roomy, a beat or two when tight.
+        double const d = std::clamp(cfg.difficulty, 0.0, 1.0);
+        double const base = d < 0.2 ? 16 : d < 0.4 ? 8 : d < 0.75 ? 4 : 2;
+        Mode last = Mode::Auto;
+        for (double a = std::max(0.0, first); a < out.end - beat;) {
+            unsigned const r = rng() % 6;
+            double b = a + beat * std::max(2.0, base * (r == 0 ? 0.5 : r == 5 ? 2 : 1));
+            int n = 0;
+            double held = 0, longest = 0;
+            for (auto const& tap : out.taps) {
+                if (tap.t >= a - 0.05 && tap.t < b) { ++n; longest = std::max(longest, tap.dur); }
+                held += std::max(0.0, std::min(tap.end(), b) - std::max(tap.t, a));
+            }
+            held /= b - a;
+            double const rate = n / (b - a);
+            Mode pick = Mode::Cube;
+            if (cfg.autoModes && last != Mode::Auto && n) {
+                std::vector<Mode> pool;
+                if (held > 0.3 || (longest > 0.25 && rng() % 2)) pool = {Mode::Ship, Mode::Wave, Mode::Ship, Mode::Wave, Mode::Cube};
+                else if (last != Mode::Cube && rng() % 100 < 62) pool = {Mode::Cube}; // cube links the rest together
+                else {
+                    pool = {Mode::Ufo, Mode::Ufo, Mode::Ufo, Mode::Ball, Mode::Ball, Mode::Robot, Mode::Swing, Mode::Spider};
+                    if (rate > 3) { pool.push_back(Mode::Wave); pool.push_back(Mode::Spider); }
+                    if (rate > 1.5) pool.push_back(Mode::Ship);
+                }
+                pick = pool[rng() % pool.size()];
+                if (pick == last) pick = pool[rng() % pool.size()];
+            }
+            last = pick;
+            // Land the portal on a click where there is one, so the orb sits inside it.
+            double at = a;
+            for (auto const& tap : out.taps) if (std::abs(tap.t - a) < beat * 0.4) { at = tap.t - 0.02; break; }
+            marks.push_back({at, pick});
+            a = b;
         }
-        last = pick;
-        marks.push_back({s.a, pick});
     }
     std::vector<ModeMark> merged;
     for (auto const& m : marks) if (pinnedAt(m.t) == Mode::Auto) merged.push_back(m);
@@ -137,6 +157,16 @@ Timeline makeTimeline(Take const& take, Analysis const& song, double songStart, 
             out.twists.push_back({to, Twist::Big});
         }
     }
+
+    // Shorter sections get their size change for the whole section instead.
+    for (size_t i = 0; i < out.modes.size(); ++i) {
+        double from = out.modes[i].t + 0.05, to = (i + 1 < out.modes.size() ? out.modes[i + 1].t : out.end) - 0.22;
+        if (to - from < 0.5 || to - from > beat * 8 || out.modes[i].mode == Mode::Wave || rng() % 100 >= 22) continue;
+        if (std::any_of(out.twists.begin(), out.twists.end(), [&](Twist const& w) { return w.t > from - beat * 8 && w.t < to + beat * 8 && w.kind >= Twist::Mini; })) continue;
+        out.twists.push_back({from, Twist::Mini});
+        out.twists.push_back({to, Twist::Big});
+    }
+    std::stable_sort(out.twists.begin(), out.twists.end(), [](Twist const& a, Twist const& b) { return a.t < b.t; });
 
     int speed = 1;
     if (!cfg.autoSpeed) {

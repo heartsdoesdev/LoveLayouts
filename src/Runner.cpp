@@ -28,16 +28,15 @@ int Runner::updatesPerFrame() const {
     return std::max(1, int(Mod::get()->getSettingValue<int64_t>("build-speed")));
 }
 
-void Runner::build(LevelEditorLayer* editor, Timeline line, Settings cfg, bool realTime, Done done) {
+void Runner::build(LevelEditorLayer* editor, Planner plan, Settings cfg, bool realTime, Done done) {
     if (m_phase != Phase::Idle) return;
     m_editor = editor;
     m_cfg = cfg;
     m_report = {};
-    m_report.taps = line.taps.size();
     m_done = std::move(done);
     m_realTime = realTime;
     m_objects.clear(); // an earlier layout stays in the level, but is no longer ours
-    m_line = std::move(line);
+    m_plan = std::move(plan);
     m_try = 0;
     startBuild();
 }
@@ -49,6 +48,8 @@ void Runner::startBuild() {
     m_extra.clear();
     m_pass = 0;
     m_report.removed = 0;
+    m_line = m_plan(m_cfg);
+    m_report.taps = m_line.taps.size();
     m_builder.emplace(m_line, m_cfg);
     start(Phase::Build);
 }

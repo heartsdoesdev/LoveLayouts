@@ -25,11 +25,13 @@ private:
     void put(Step& out, Put p);
     void put(Step& out, int id, float x, float y) { put(out, Put{id, x, y}); }
     void surface(Step& out, float top, float sign, float fromX, float toX);
+    bool waveSoon(PlayerSample const& p) const;
     bool crossed(float x, float y, float hh = 15) const;
     void placeOrb(Step& out, PlayerSample const& p, Tap const& tap);
     void press(Step& out, double t, bool down);
     int phrase(double t) const { return int(std::floor((t - m_line.origin) / (m_line.beat * 8))); }
     void steer(Step& out, PlayerSample const& p, double until);
+    void portalPut(Step& out, PlayerSample const& p, int id, float reach, float minY, float speed);
     void takeOff(float surfaceY, Mode mode);
 
     Timeline m_line;
@@ -51,6 +53,7 @@ private:
     int m_drop = 0, m_lastBeat = -1000000;
     bool m_wasFlipped = false, m_slabs = false;
     double m_airSince = 0, m_flippedSince = -9, m_flipPortal = -9, m_lastSteer = -9;
-    float m_roof = 0;
+    float m_roof = 0, m_floor = 0;
+    bool m_lifted = false, m_airTap = false;
 };
 }

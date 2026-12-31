@@ -10,6 +10,8 @@ enum class Mode : int { Auto = 0, Cube = 1, Ship, Wave, Ufo, Ball, Robot, Spider
 constexpr float kCell = 30.f;
 constexpr float kGround = 90.f; // y of the top of the ground in editor coordinates
 
+constexpr float kLane = kGround + kCell * 7; // gameplay is steered to run around this height
+
 inline bool isFlying(Mode m) {
     return m == Mode::Ship || m == Mode::Wave || m == Mode::Ufo || m == Mode::Swing;
 }

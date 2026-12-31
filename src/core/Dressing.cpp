@@ -24,7 +24,7 @@ Shape shapeOf(int id) {
 class Dresser {
 public:
     Dresser(std::vector<PlayerSample> const& path, std::vector<Put> const& live, Timeline const& line, Settings const& cfg)
-        : m_line(line), m_seed(cfg.seed), m_rng(cfg.seed * 31u + 7u), m_d(std::clamp(cfg.difficulty, 0.0, 1.0)) {
+        : m_seed(cfg.seed), m_rng(cfg.seed * 31u + 7u), m_d(std::clamp(cfg.difficulty, 0.0, 1.0)) {
         float before = path.empty() ? 0 : path.front().y;
         for (auto const& p : path) {
             // A spider teleport crosses everything in between: keep that clear as well.
@@ -44,6 +44,7 @@ public:
             c.mode = p.mode;
             c.phrase = int(std::floor((p.t - line.origin) / (line.beat * 8)));
         }
+        for (auto const& l : live) if (l.id == id::Slab) m_live.push_back(l);
         for (auto const& l : live) {
             if (l.id == id::Block || l.id == id::Slab) m_blocks.insert({col(l.x), col(l.y)});
             else m_reserved.push_back(l);
@@ -53,11 +54,12 @@ public:
 
     std::vector<Put> run() {
         fillGaps();
-        supports();
-        flying();
         onFootSpikes(false);
         onFootSpikes(true);
-        overhead();
+        supports();
+        waves();
+        structures();
+        frame();
         return std::move(m_out);
     }
 
@@ -158,27 +160,51 @@ private:
             for (int c = a; c <= b; ++c) if (onFoot(c)) block(c, r, 1);
     }
 
-    // Give platforms some body: solid ground, pillars, thicker slabs, or left floating.
+    // A solid mass growing away from the player: it starts at row r as wide as a..b, widens
+    // unevenly, then stands on legs. dir is the way it grows, -1 down or +1 up.
+    void mass(int a, int b, int r, int dir, int deep, int legs, bool trim) {
+        int l = a, w = b;
+        for (int i = 0; i < deep; ++i, r += dir) {
+            for (int c = l; c <= w; ++c) {
+                if (i > 0 && c > l && c < w && roll(100) < 14) continue; // a few holes
+                block(c, r);
+            }
+            int const nl = l - (roll(100) < 45), nw = w + (roll(100) < 45);
+            if (trim) { // slopes on the shoulders
+                if (nl < l) shoulder(l - 1, r, dir, false);
+                if (nw > w) shoulder(w + 1, r, dir, true);
+            }
+            l = nl; w = nw;
+        }
+        if (w - l < 2) legs += 1;
+        for (int i = 0; i < legs; ++i, r += dir) {
+            block(l, r);
+            if (w > l) block(w, r);
+            if (w - l > 5) block((l + w) / 2, r);
+        }
+    }
+    void shoulder(int c, int r, int dir, bool right) {
+        if (!fits(id::Block, c, r, 3, 3)) return;
+        m_used.insert({c, r});
+        // Body away from the player: floor pieces fall off to the sides, roof pieces mirror that.
+        m_out.push_back({id::Slope, c * kCell + 15, r * kCell + 15, dir > 0 ? 180.f : 0.f, dir > 0 ? !right : right});
+    }
+
+    // What the player stands on is the top of something, not a floating strip.
     void supports() {
         std::vector<std::array<int, 3>> strips;
         runs([&](int r, int a, int b) { strips.push_back({r, a, b}); });
         for (auto [r, a, b] : strips) {
             auto k = at((a + b) / 2);
-            if (!k || !k->surf) continue;
-            bool roof = k->lo < r * kCell + 15;
-            // 0 floating, 1 solid down to the ground, 2 legs, 3 a thicker slab
-            constexpr int styles[6] = {0, 1, 1, 2, 1, 3};
-            int style = styles[idea((a + b) / 2, 2, 6)], tall = r - kGroundRow;
-            if (roof) {
-                for (int up = 1; up <= (style ? 2 : 0); ++up) for (int c = a; c <= b; ++c) block(c, r + up);
-                continue;
-            }
-            for (int c = a; c <= b; ++c) {
-                bool leg = c == a || c == b || (c - a) % 4 == 2;
-                if (style == 0 || (style == 2 && !leg)) continue;
-                int down = style == 1 && tall > 5 ? 2 : style == 3 ? 1 : tall;
-                for (int i = 1; i <= down && r - i >= kGroundRow; ++i) if (!block(c, r - i)) break;
-            }
+            if (!k) continue;
+            bool const roof = k->lo < r * kCell + 15;
+            int const style = idea((a + b) / 2, 2, 5);
+            bool thin = false;
+            for (auto const& l : m_live) if (l.id == id::Slab && col(l.x) == a && col(l.y) == r) thin = true;
+            if (style == 0 || thin) continue; // left floating
+            // A long strip gets a narrower body under its middle.
+            int const pad = b - a > 7 ? 1 + roll(2) : 0;
+            mass(a + pad, b - pad, r + (roof ? 1 : -1), roof ? 1 : -1, 1 + roll(3), 2 + roll(4), style >= 3);
         }
     }
 
@@ -282,23 +308,13 @@ private:
             piece(h, c, roof, 12, base);
         }
     }
-    void column(int c, int from, bool roof, int tall, bool tip) {
-        int n = 0;
-        for (int r = from; roof ? r < from + tall : r >= kGroundRow && r > from - tall; r += roof ? 1 : -1, ++n) if (!block(c, r)) break;
-        if (n && tip) spike(id::Spike, c, roof ? from - 1 : from + 1, roof);
-    }
-
-    void flying() {
+    void waves() {
         std::vector<int> cols;
-        for (auto const& [c, k] : m_cols) if (inAir(c)) cols.push_back(c);
+        for (auto const& [c, k] : m_cols) if (inAir(c) && k.mode == Mode::Wave) cols.push_back(c);
         for (size_t i = 0; i < cols.size();) {
             size_t j = i;
-            while (j + 1 < cols.size() && cols[j + 1] == cols[j] + 1 && m_cols[cols[j + 1]].phrase == m_cols[cols[i]].phrase
-                && m_cols[cols[j + 1]].mode == m_cols[cols[i]].mode) ++j;
-            int const a = cols[i], b = cols[j];
-            Mode const mode = m_cols[a].mode;
-            if (mode == Mode::Wave) wave(a, b);
-            else glide(a, b, mode);
+            while (j + 1 < cols.size() && cols[j + 1] == cols[j] + 1 && m_cols[cols[j + 1]].phrase == m_cols[cols[i]].phrase) ++j;
+            wave(cols[i], cols[j]);
             i = j + 1;
         }
     }
@@ -342,58 +358,83 @@ private:
         }
     }
 
-    // Ship, UFO and swing: mostly open, with obstacles placed at the peaks and dips.
-    void glide(int a, int b, Mode mode) {
-        float const m = mode == Mode::Ufo ? mix(44, 20) : mix(48, 20);
-        // Long climbs and drops have no turns of their own, so keep a steady rhythm through them.
-        std::vector<Turn> bends;
+    // Something at every turn: masses below the peaks and above the dips, saws in between.
+    void structures() {
+        if (m_cols.empty()) return;
+        int const a = m_cols.begin()->first, b = m_cols.rbegin()->first;
+        float const m = mix(52, 13);
+        auto floor = wall(a, b, false, m, 1), roof = wall(a, b, true, m, 1);
         auto real = turns(a, b);
         size_t next = 0;
         bool side = false;
-        for (int c = a + 2, prev = a - 3; c <= b - 1; ++c) {
+        int const every = m_d < .34 ? 11 : m_d < .67 ? 8 : 6;
+        for (int c = a + 4, prev = a; c <= b - 1; ++c) {
             while (next < real.size() && real[next].c < c) ++next;
-            if (next < real.size() && real[next].c == c && c - prev >= 3) bends.push_back(real[next]);
-            else if (c - prev >= 6 && !(next < real.size() && real[next].c - c < 3) && at(c)) {
-                side = !side;
-                bends.push_back({c, side ? at(c)->hi : at(c)->lo, side});
-            } else continue;
+            bool peak;
+            if (next < real.size() && real[next].c == c && c - prev >= 3) peak = real[next].peak;
+            else if (c - prev >= every && !(next < real.size() && real[next].c - c < 3)) peak = side = !side;
+            else continue;
+            auto k = at(c);
+            if (!k) continue;
+            int const gap = c - prev;
             prev = c;
+            int const kind = idea(c, 5, 8);
+            if (k->mode == Mode::Wave && !k->surf) { if (gap > 4) floatingSaw(c - gap / 2, !peak); continue; }
+            build(c, peak, peak ? floor : roof, kind);
+            // Opposite it, usually something too, so there's a gap to go through.
+            if (roll(100) < 30 + int(40 * m_d)) build(c + roll(3) - 1, !peak, peak ? roof : floor, (kind + 3) % 8);
+            if (gap >= 5 && roll(100) < 65) floatingSaw(c - gap / 2, roll(2));
         }
-        constexpr int ship[8] = {0, 1, 2, 0, 3, 1, 0, 2}, ufo[8] = {1, 2, 4, 1, 3, 4, 2, 1};
-        int const pick = (mode == Mode::Ufo ? ufo : ship)[idea(a, 5, 8)];
-        if (pick == 0) { // a wide, gentle tunnel
-            auto floor = wall(a, b, false, m, 2), roof = wall(a, b, true, m, 2);
-            for (int c = a; c <= b; ++c) { piece(floor, c, false, 2); piece(roof, c, true, 2); }
+    }
+    void build(int c, bool below, std::map<int, int> const& h, int kind) {
+        auto edge = h.find(c);
+        if (edge == h.end()) return;
+        int const dir = below ? -1 : 1, r = below ? edge->second - 1 : edge->second;
+        if (below && r < kGroundRow + 1) return;
+        if (kind == 7) { // a lone slab with a spike, floating
+            float const y = r * kCell + 15;
+            if (clear(c * kCell + 15, y, 15, 15, 4, 4) && !m_used.contains({c, r}) && !reserved(c * kCell + 15, y, 15, 15)) {
+                m_used.insert({c, r});
+                m_out.push_back({id::Slab, c * kCell + 15, y});
+                spike(id::SmallSpike, c, r - dir, !below);
+            }
             return;
         }
-        int last = -100, n = 0;
-        for (auto const& t : bends) {
-            if (t.c - last < 3) continue;
-            last = t.c;
-            ++n;
-            float const rad = id::SawRadius[1];
-            int const under = int(std::floor((t.y - (t.peak ? m_cols[t.c].hi - m_cols[t.c].lo : 0) - 2 - m) / kCell)) - 1;
-            int const over = int(std::ceil((t.y + (t.peak ? 0 : m_cols[t.c].hi - m_cols[t.c].lo) + 2 + m) / kCell));
-            switch (pick) {
-                case 1: // pillars up from the ground, and down from above
-                    if (t.peak) { for (int k = 0; k < 2; ++k) column(t.c + k, under, false, 30, true); }
-                    else column(t.c, over, true, 5, true);
-                    break;
-                case 2: // gates
-                    column(t.c, under, false, 30, true);
-                    column(t.c, over, true, 5, true);
-                    break;
-                case 3: // floating islands and saws
-                    if (n % 2) saw(1, t.c * kCell + 15, t.peak ? m_cols[t.c].lo - rad - m * .6f : m_cols[t.c].hi + rad + m * .6f);
-                    else for (int k = -1; k <= 1; ++k) block(t.c + k, t.peak ? under : over);
-                    break;
-                default: // low blocks with spikes to hop, sky left open
-                    if (t.peak) { for (int k = -1; k <= 1; ++k) column(t.c + k, std::min(under, kGroundRow + 2 - std::abs(k)), false, 30, k == 0); }
-                    else if (n % 3 == 0) column(t.c, over, true, 3, true);
+        int const wide = kind < 2 ? 0 : kind < 5 ? 1 : 2; // pillar, block, wide block
+        int const l = c - wide / 2 - roll(2) * (wide > 0), w = l + wide;
+        for (int k = l; k <= w; ++k) if (block(k, r) && (wide == 0 || roll(100) < 60)) spike(id::Spike, k, r - dir, !below);
+        mass(l, w, r + dir, dir, wide == 0 ? 5 + roll(3) : 2 + roll(2), 2 + roll(5), kind % 2 == 1);
+    }
+    void floatingSaw(int c, bool below) {
+        auto k = at(c);
+        if (!k) return;
+        int const size = roll(10) < 5 ? 0 : roll(10) < 8 ? 1 : 2;
+        float const reach = id::SawRadius[size] + mix(30, 9) + 4, x = c * kCell + 15, y = below ? k->lo - reach : k->hi + reach;
+        if (y - id::SawRadius[size] < kGround) return;
+        for (int dc = -1; dc <= 1; ++dc) for (int dr = -1; dr <= 1; ++dr) if (m_used.contains({c + dc, col(y) + dr})) return;
+        if (saw(size, x, y)) m_used.insert({c, col(y)});
+    }
+
+    // Recessed rows of spikes that close the lane off behind everything else.
+    void frame() {
+        if (m_cols.empty()) return;
+        int const a = m_cols.begin()->first, b = m_cols.rbegin()->first;
+        float const m = mix(120, 62);
+        auto floor = wall(a, b, false, m, 3), roof = wall(a, b, true, m, 3);
+        for (int c = a; c <= b; ++c) {
+            int const style = idea(c, 8, 6);
+            if (style == 0 || (m_d < .34 && style < 3)) continue; // some phrases stay open
+            auto f = floor.find(c), g = roof.find(c);
+            auto buried = [&](int r, int dir) { for (int i = 1; i <= 3; ++i) if (m_blocks.contains({c, r + i * dir})) return true; return false; };
+            if (style != 1 && f != floor.end() && f->second > kGroundRow + 1 && !buried(f->second - 1, 1)) {
+                spike(id::Pit, c, f->second - 1);
+                block(c, f->second - 2);
+            }
+            if (style != 2 && g != roof.end() && at(c) && at(c)->hi > kLane - 60 && !buried(g->second, -1)) {
+                spike(id::Pit, c, g->second, true);
+                block(c, g->second + 1);
             }
         }
-        // Ground spikes under the open parts, in small groups.
-        if (pick >= 3) for (int c = a; c <= b; ++c) if (((c - a) / 3) % 3 == 1) spike(id::Spike, c, kGroundRow);
     }
 
     // ---- on foot ----
@@ -409,7 +450,10 @@ private:
                 if (m_blocks.contains({c, r + 1})) { row = r; seen = c; }
                 else if (c - seen <= 9 && row >= 0 && block(c, row + 1)) r = row; // carry the ceiling over the gap
                 else continue;
-            } else r = floorRow(c);
+            } else {
+                r = floorRow(c);
+                if (k.lo - r * kCell > kCell * 5) continue; // far below: the frame handles that
+            }
             if (fits(id::Spike, c, r, mix(9, 3), mix(9, 2), above)) open.push_back({c, r});
         }
         for (size_t i = 0; i < open.size();) {
@@ -436,24 +480,7 @@ private:
         }
     }
 
-    // Now and then, something hanging over the jumps.
-    void overhead() {
-        for (auto const& [c, k] : m_cols) {
-            if (!onFoot(c) || k.flipped) continue;
-            int const style = idea(c, 7, 7);
-            if (style > 2) continue; // most phrases keep the sky open
-            float top = 0;
-            for (int d = -2; d <= 2; ++d) if (auto n = at(c + d)) top = std::max(top, n->hi);
-            int const r = int(std::ceil((top + mix(36, 14)) / kCell));
-            bool const peak = k.hi >= top - .01f;
-            if (r > kGroundRow + 12) continue;
-            if (style == 0 && c % 8 < 2) column(c, r, true, 4, true);
-            else if (style == 1 && peak) saw(1, c * kCell + 15, top + id::SawRadius[1] + mix(30, 12));
-            else if (style == 2 && peak) for (int d = -1; d <= 1; ++d) block(c + d, r);
-        }
-    }
-
-    Timeline const& m_line;
+    std::vector<Put> m_live;
     uint32_t m_seed;
     std::vector<Put> m_reserved, m_out;
     std::map<int, std::vector<PlayerSample>> m_path;

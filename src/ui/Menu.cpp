@@ -232,10 +232,12 @@ void LoveMenu::run() {
     settings->m_startMode = 0;
     settings->m_startSpeed = Speed::Normal;
     p.cfg.seed++;
-    auto line = love::makeTimeline(p.take, p.song, p.songStart, p.cfg);
+    auto plan = [take = p.take, song = p.song, start = double(p.songStart)](love::Settings const& cfg) {
+        return love::makeTimeline(take, song, start, cfg);
+    };
     bool realTime = p.watchBuild;
     this->onClose(nullptr);
-    Runner::get().build(editor, std::move(line), p.cfg, realTime, [editor](Runner::Report r) {
+    Runner::get().build(editor, std::move(plan), p.cfg, realTime, [editor](Runner::Report r) {
         LoveMenu::open(editor);
         if (r.stopped) return info("Stopped", r.objects ? "The test run was stopped early. The layout was kept, but it isn't fully checked." : "The build was stopped, so nothing was added.");
         std::string text = fmt::format("<cp>{}</c> taps became <cp>{}</c> objects.\nThe test run followed the plan <cp>{:.0f}%</c> of the way.", r.taps, r.objects, r.match);
