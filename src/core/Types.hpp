@@ -76,7 +76,7 @@ inline int phraseChoice(uint32_t seed, int phrase, int salt, int n) {
 }
 
 namespace id {
-    constexpr int Block = 1, Spike = 8, SmallSpike = 39, Pit = 1715, Slab = 1903, Slope = 1743;
+    constexpr int Block = 1, Spike = 8, SmallSpike = 39, Pit = 1715, Slab = 1903, Slope = 1743, WideSlope = 1744;
     constexpr int Saw[3] = {1707, 1706, 1705}; // small, medium, large
     constexpr float SawRadius[3] = {12, 22, 33};
     constexpr int PadYellow = 35, PadPink = 140, PadRed = 1332;

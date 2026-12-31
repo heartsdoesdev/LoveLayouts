@@ -82,13 +82,12 @@ Timeline makeTimeline(Take const& take, Analysis const& song, double songStart, 
     std::mt19937 rng(cfg.seed);
     std::vector<ModeMark> marks;
     {
-        // How long a gamemode lasts: a few bars when roomy, a beat or two when tight.
+        // Gamemodes change where the song does: on whole bars, more often the tighter it gets.
         double const d = std::clamp(cfg.difficulty, 0.0, 1.0);
-        double const base = d < 0.2 ? 16 : d < 0.4 ? 8 : d < 0.75 ? 4 : 2;
+        double const base = d < 0.3 ? 32 : d < 0.7 ? 16 : d < 0.9 ? 8 : 4;
         Mode last = Mode::Auto;
         for (double a = std::max(0.0, first); a < out.end - beat;) {
-            unsigned const r = rng() % 6;
-            double b = a + beat * std::max(2.0, base * (r == 0 ? 0.5 : r == 5 ? 2 : 1));
+            double b = a + beat * base * (rng() % 5 == 0 && base < 32 ? 2 : 1);
             int n = 0;
             double held = 0, longest = 0;
             for (auto const& tap : out.taps) {
@@ -102,7 +101,7 @@ Timeline makeTimeline(Take const& take, Analysis const& song, double songStart, 
             if (cfg.autoModes && last != Mode::Auto && n) {
                 std::vector<Mode> pool;
                 if (held > 0.3 || (longest > 0.25 && rng() % 2)) pool = {Mode::Ship, Mode::Wave, Mode::Ship, Mode::Wave, Mode::Cube};
-                else if (last != Mode::Cube && rng() % 100 < 62) pool = {Mode::Cube}; // cube links the rest together
+                else if (last != Mode::Cube && rng() % 100 < 45) pool = {Mode::Cube}; // cube links the rest together
                 else {
                     pool = {Mode::Ufo, Mode::Ufo, Mode::Ufo, Mode::Ball, Mode::Ball, Mode::Robot, Mode::Swing, Mode::Spider};
                     if (rate > 3) { pool.push_back(Mode::Wave); pool.push_back(Mode::Spider); }
@@ -113,7 +112,9 @@ Timeline makeTimeline(Take const& take, Analysis const& song, double songStart, 
             last = pick;
             // Land the portal on a click where there is one, so the orb sits inside it.
             double at = a;
-            for (auto const& tap : out.taps) if (std::abs(tap.t - a) < beat * 0.4) { at = tap.t - 0.02; break; }
+            // Never out of a wave though: coming out on a click sends everyone somewhere different.
+            bool const fromWave = !marks.empty() && marks.back().mode == Mode::Wave;
+            if (!fromWave) for (auto const& tap : out.taps) if (std::abs(tap.t - a) < beat * 0.4) { at = tap.t - 0.02; break; }
             marks.push_back({at, pick});
             a = b;
         }
@@ -161,7 +162,7 @@ Timeline makeTimeline(Take const& take, Analysis const& song, double songStart, 
     // Shorter sections get their size change for the whole section instead.
     for (size_t i = 0; i < out.modes.size(); ++i) {
         double from = out.modes[i].t + 0.05, to = (i + 1 < out.modes.size() ? out.modes[i + 1].t : out.end) - 0.22;
-        if (to - from < 0.5 || to - from > beat * 8 || out.modes[i].mode == Mode::Wave || rng() % 100 >= 22) continue;
+        if (to - from < 0.5 || to - from > beat * 8 || out.modes[i].mode == Mode::Wave || rng() % 100 >= 12) continue;
         if (std::any_of(out.twists.begin(), out.twists.end(), [&](Twist const& w) { return w.t > from - beat * 8 && w.t < to + beat * 8 && w.kind >= Twist::Mini; })) continue;
         out.twists.push_back({from, Twist::Mini});
         out.twists.push_back({to, Twist::Big});
@@ -175,6 +176,9 @@ Timeline makeTimeline(Take const& take, Analysis const& song, double songStart, 
         double score = 0.55 * s.energy + 0.45 * std::min(1.0, s.rate / 6) + (song.bpm > 150 ? 0.08 : 0);
         int want = score < 0.15 ? 0 : score < 0.5 ? 1 : score < 0.68 ? 2 : score < 0.85 ? 3 : 4;
         if (want == speed) continue;
+        // Only when the song really moves: small wobbles in loudness are no reason to change speed.
+        double const edge[] = {0, 0.15, 0.5, 0.68, 0.85, 9};
+        if (std::abs(want - speed) == 1 && std::abs(score - edge[std::max(want, speed)]) < 0.04) continue;
         out.speeds.push_back({clearOfHolds(s.a - 0.08, out.taps), want});
         speed = want;
     }

@@ -100,7 +100,8 @@ GameObject* Runner::create(Put const& put) {
     };
     auto obj = make(put.id);
     if (put.base) { // restyled: make sure it still does the same job, or use the plain one
-        auto const wanted = put.base == id::Block ? GameObjectType::Solid : GameObjectType::Hazard;
+        auto const wanted = put.base == id::Block ? GameObjectType::Solid
+            : put.base == id::Slope || put.base == id::WideSlope ? GameObjectType::Slope : GameObjectType::Hazard;
         if (!obj || obj->m_objectType != wanted) {
             if (obj) m_editor->removeObject(obj, true);
             obj = make(put.base);

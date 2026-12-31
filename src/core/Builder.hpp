@@ -63,6 +63,7 @@ private:
     Rerolls m_rerolls;
     size_t m_reroll = 0;
     std::mt19937 m_rng;
+    uint32_t m_ideas = 1;
     std::set<std::pair<int, int>> m_cells;
     struct Spot { float x, y, half = 15; };
     std::vector<Spot> m_trail;
@@ -80,6 +81,7 @@ private:
     bool m_wasFlipped = false, m_slabs = false;
     double m_airSince = 0, m_flippedSince = -9, m_flipPortal = -9, m_lastSteer = -9;
     float m_roof = 0, m_floor = 0;
+    int m_orbRun = 0, m_orbIndex = 0, m_orbPhrase = -1000;
     bool m_lifted = false, m_airTap = false;
 };
 }

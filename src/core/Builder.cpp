@@ -12,7 +12,7 @@ constexpr double kLongHold = 0.3; // holds longer than this want a dash orb
 }
 
 LiveBuilder::LiveBuilder(Timeline timeline, Settings cfg, Rerolls rerolls)
-    : m_line(std::move(timeline)), m_cfg(cfg), m_rerolls(std::move(rerolls)), m_rng(cfg.seed) {}
+    : m_line(std::move(timeline)), m_cfg(cfg), m_rerolls(std::move(rerolls)), m_rng(cfg.seed), m_ideas(cfg.seed) {}
 
 void LiveBuilder::put(Step& out, Put p) {
     out.puts.push_back(p);
@@ -49,31 +49,35 @@ void LiveBuilder::placeOrb(Step& out, PlayerSample const& p, Tap const& tap) {
     float x = p.x;
     if (!m_inputs.empty() && std::abs(m_pressSpot.y - p.y) < 36)
         x += std::clamp(36.f - (p.x - m_pressSpot.x), 0.f, 28.f);
-    if (tap.dur >= kLongHold) return put(out, id::OrbDash, x, p.y);
+    ++m_orbRun;
+    float const off = p.y - kLane; // above or below the lane
+    if (tap.dur >= kLongHold) { // a dash dead straight is the dullest thing there is: tilt it back towards the lane
+        float const tilt = off > 20 ? 12.f : off < -20 ? -14.f : m_rng() % 2 ? 7.f : -7.f;
+        return put(out, Put{id::OrbDash, x, p.y, tilt});
+    }
     if (p.mode == Mode::Ball || p.mode == Mode::Spider) return put(out, id::OrbBlue, x, p.y);
     double const gap = m_tap + 1 < m_line.taps.size() ? m_line.taps[m_tap + 1].t - tap.t : 1.0;
-    int const roll = int(m_rng() % 100);
-    float const off = p.y - kLane; // above or below the lane
     bool const above = off > 60, below = off < -60;
-    int const jump = gap < 0.28 ? id::OrbPink : gap > 0.7 ? id::OrbRed : id::OrbYellow;
+    int const jump = gap < 0.28 ? id::OrbPink : gap > 0.7 && !p.flipped ? id::OrbRed : id::OrbYellow;
     // Green swings the other way before turning over, so it needs room there.
     bool const room = p.t - m_airSince > 0.22 && (p.flipped ? m_lastSurface - p.y : p.y - m_lastSurface) > 95;
-    bool const fancy = m_lifted && int(m_rng() % 100) < 35 + 65 * m_cfg.difficulty;
-    int orb = p.flipped && jump == id::OrbRed ? id::OrbYellow : jump;
-    if (p.flipped && p.y < kLane - 20) orb = id::OrbBlack; // a jump would go down, and there is no room
-    int const upside = orb;
-    if (p.t - m_flippedSince < 0.4 || p.t - m_flipPortal < 0.25) {
-        orb = id::OrbBlack; // only just turned over: a jump would slam back into where it came from
-    } else if (!fancy) {
-        if (above) orb = p.flipped ? id::OrbBlue : id::OrbBlack;
-    } else if (p.flipped) {
-        if (above) orb = roll < 55 ? id::OrbBlue : upside;
-        else if (below) orb = roll < 60 ? id::OrbBlack : room ? id::OrbGreen : id::OrbBlack;
-        else orb = roll < 38 ? id::OrbBlue : roll < 62 && room ? id::OrbGreen : roll < 76 ? id::OrbBlack : upside;
+    // Each phrase has one orb idea and repeats it, instead of a new surprise on every click.
+    constexpr int J = 0, B = id::OrbBlue, G = id::OrbGreen, K = id::OrbBlack;
+    constexpr int ideas[6][2] = {{J, J}, {J, K}, {B, B}, {G, G}, {J, B}, {G, B}};
+    int const ph = phrase(p.t);
+    if (ph != m_orbPhrase) { m_orbPhrase = ph; m_orbIndex = 0; }
+    int const pick = m_lifted && m_cfg.difficulty > 0.15 ? phraseChoice(m_ideas, ph, 21, 6) : 0;
+    int orb = ideas[pick][m_orbIndex++ % 2];
+    if (orb == J) orb = jump;
+    // Unless that would leave the lane.
+    if (orb == G && !room) orb = B;
+    if (p.t - m_flippedSince < 0.4 || p.t - m_flipPortal < 0.25) orb = K; // a jump would slam back into where it came from
+    else if (p.flipped) {
+        if (above) orb = orb == G ? G : B;
+        else if (p.y < kLane - 20 && orb != G) orb = K; // a jump would go down, and there is no room
     } else {
-        if (above) orb = roll < 72 ? id::OrbBlack : id::OrbPink;
-        else if (below) orb = roll < 34 ? id::OrbBlue : roll < 58 && room ? id::OrbGreen : jump;
-        else orb = roll < 26 ? id::OrbBlack : roll < 52 ? id::OrbBlue : roll < 74 && room ? id::OrbGreen : jump;
+        if (above && orb != K) orb = K;
+        else if (below && orb == K) orb = jump;
     }
     put(out, orb, x, p.y);
 }
@@ -81,12 +85,12 @@ void LiveBuilder::placeOrb(Step& out, PlayerSample const& p, Tap const& tap) {
 void LiveBuilder::takeOff(float surfaceY, Mode mode) {
     m_lastSurface = surfaceY;
     int const ph = phrase(m_path.empty() ? 0 : m_path.back().t);
-    m_slabs = phraseChoice(m_cfg.seed, ph, 11, 4) == 0; // whole phrases of thin platforms
+    m_slabs = phraseChoice(m_ideas, ph, 11, 4) == 0; // whole phrases of thin platforms
     if (mode == Mode::Ball || mode == Mode::Spider) m_drop = 3 + int(m_rng() % 3);
     else {
         // Climb, stay level, step down, or wander: one direction for a whole phrase.
-        int const trend = phraseChoice(m_cfg.seed, ph, 12, 4);
-        m_drop = trend == 0 ? -1 : trend == 1 ? 0 : trend == 2 ? 1 + int(m_rng() % 2) : int(m_rng() % 4) - 1;
+        int const trend = phraseChoice(m_ideas, ph, 12, 4);
+        m_drop = trend == 0 ? -1 : trend == 1 ? 0 : trend == 2 ? 1 : (m_orbIndex + int(m_tap)) % 2 ? -1 : 1;
         if (surfaceY < kLane - kCell * 3) m_drop = -1; // climb up into the lane
         else if (surfaceY > kLane + kCell * 2) m_drop = std::max(m_drop, 1 + int(m_rng() % 2));
     }
@@ -173,6 +177,7 @@ void LiveBuilder::portalPut(Step& out, PlayerSample const& p, int id, float reac
     double const v = p.dashing ? 0 : p.vy;
     float const y = std::max(p.y + float(v * reach / std::max(200.f, speed) * 0.6), kGround + minY);
     float turn = float(-std::atan2(v, double(std::max(200.f, speed))) * 180 / 3.14159265);
+    for (int s : id::Speed) if (id == s) turn = 0; // a tilted one changes speed at a different moment each time
     turn = std::abs(turn) < 20 ? 0 : std::round(std::clamp(turn, -60.f, 60.f) / 15) * 15;
     put(out, Put{id, p.x + reach, y, turn});
 }
@@ -182,6 +187,7 @@ void LiveBuilder::tick(PlayerSample const& p, Step& out) {
     out.input.clear();
     for (auto const& list = m_rerolls.list(); m_reroll < list.size() && p.t >= list[m_reroll].first; ++m_reroll) {
         m_rng.seed(m_cfg.seed + 7919 * list[m_reroll].second);
+        m_ideas = m_cfg.seed + 104729 * list[m_reroll].second; // new ideas from here on, not just new dice
         replan(p.t);
     }
     float const speed = m_path.empty() || p.t <= m_path.back().t
@@ -249,6 +255,7 @@ void LiveBuilder::tick(PlayerSample const& p, Step& out) {
     if (surfaces) {
         if (p.ground) {
             float top = std::round(foot / kCell) * kCell;
+            m_orbRun = 0;
             m_hasLanding = false;
             m_lastSurface = top;
             // Dash orbs need air, so let the platform run out just before one.
@@ -334,7 +341,9 @@ void LiveBuilder::tick(PlayerSample const& p, Step& out) {
         m_armed = false;
         ++m_tap;
         // Tighter layouts take more of their clicks in mid-air.
-        m_airTap = m_lifted && int(m_rng() % 100) < 8 + 52 * m_cfg.difficulty;
+        // But never too many in a row: touching a block puts everyone back in the same place.
+        int const most = m_cfg.difficulty < 0.34 ? 1 : m_cfg.difficulty < 0.67 ? 2 : 3;
+        m_airTap = m_lifted && m_orbRun < most && int(m_rng() % 100) < 8 + 52 * m_cfg.difficulty;
     }
 }
 }
