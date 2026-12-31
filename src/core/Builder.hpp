@@ -4,15 +4,35 @@
 #include <random>
 #include <set>
 #include <utility>
+#include <vector>
 
 namespace love {
+// Where earlier attempts went wrong. Everything before each point is kept exactly as it was;
+// from there on the builder makes different choices.
+class Rerolls {
+public:
+    void snag(double t) {
+        m_same = std::abs(t - m_last) < 1.0 ? m_same + 1 : 0;
+        m_last = t;
+        double const from = std::max(0.0, t - 1.5 - 1.2 * m_same); // stuck? go back further
+        std::erase_if(m_list, [&](auto const& r) { return r.first >= from; });
+        m_list.push_back({from, ++m_count});
+    }
+    std::vector<std::pair<double, uint32_t>> const& list() const { return m_list; }
+private:
+    std::vector<std::pair<double, uint32_t>> m_list;
+    double m_last = -100;
+    int m_same = 0;
+    uint32_t m_count = 0;
+};
+
 struct Step { std::vector<Put> puts; std::vector<bool> input; };
 
 // Runs alongside the real game. Every physics tick it sees where the player is and
 // places whatever that moment needs: a surface to land on, an orb to hit, a portal.
 class LiveBuilder {
 public:
-    LiveBuilder(Timeline timeline, Settings cfg);
+    LiveBuilder(Timeline timeline, Settings cfg, Rerolls rerolls = {});
     void tick(PlayerSample const& p, Step& out);
     bool done(double t) const { return t >= m_line.end; }
     double end() const { return m_line.end; }
@@ -25,6 +45,7 @@ private:
     void put(Step& out, Put p);
     void put(Step& out, int id, float x, float y) { put(out, Put{id, x, y}); }
     void surface(Step& out, float top, float sign, float fromX, float toX);
+    void replan(double t);
     bool waveSoon(PlayerSample const& p) const;
     bool crossed(float x, float y, float hh = 15) const;
     void placeOrb(Step& out, PlayerSample const& p, Tap const& tap);
@@ -36,6 +57,8 @@ private:
 
     Timeline m_line;
     Settings m_cfg;
+    Rerolls m_rerolls;
+    size_t m_reroll = 0;
     std::mt19937 m_rng;
     std::set<std::pair<int, int>> m_cells;
     struct Spot { float x, y, half = 15; };

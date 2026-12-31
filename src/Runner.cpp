@@ -28,7 +28,7 @@ int Runner::updatesPerFrame() const {
     return std::max(1, int(Mod::get()->getSettingValue<int64_t>("build-speed")));
 }
 
-void Runner::build(LevelEditorLayer* editor, Planner plan, Settings cfg, bool realTime, Done done) {
+void Runner::build(LevelEditorLayer* editor, Timeline line, Settings cfg, bool realTime, Done done) {
     if (m_phase != Phase::Idle) return;
     m_editor = editor;
     m_cfg = cfg;
@@ -36,7 +36,9 @@ void Runner::build(LevelEditorLayer* editor, Planner plan, Settings cfg, bool re
     m_done = std::move(done);
     m_realTime = realTime;
     m_objects.clear(); // an earlier layout stays in the level, but is no longer ours
-    m_plan = std::move(plan);
+    m_line = std::move(line);
+    m_report.taps = m_line.taps.size();
+    m_rerolls = {};
     m_try = 0;
     startBuild();
 }
@@ -48,9 +50,7 @@ void Runner::startBuild() {
     m_extra.clear();
     m_pass = 0;
     m_report.removed = 0;
-    m_line = m_plan(m_cfg);
-    m_report.taps = m_line.taps.size();
-    m_builder.emplace(m_line, m_cfg);
+    m_builder.emplace(m_line, m_cfg, m_rerolls);
     start(Phase::Build);
 }
 
@@ -65,6 +65,7 @@ void Runner::start(Phase phase) {
     m_zero = m_lastTime = -1;
     m_input = m_sample = m_good = m_compared = 0;
     m_hits.clear();
+    m_snag = -1;
     m_ending = false;
     m_ignoreDamage = m_editor->m_ignoreDamage;
     m_editor->m_ignoreDamage = false;
@@ -127,6 +128,7 @@ void Runner::step() {
         while (m_sample + 1 < m_path.size() && m_path[m_sample + 1].t <= now + 1e-6) ++m_sample;
         ++m_compared;
         if (std::abs(m_path[m_sample].y - p.y) < 12 && std::abs(m_path[m_sample].x - p.x) < 12) ++m_good;
+        else if (m_snag < 0) m_snag = now;
         end = m_path.back().t;
     }
     if (now >= end) {
@@ -141,6 +143,28 @@ void Runner::step() {
 void Runner::hit(PlayerObject* player) {
     if (m_hits.empty() || std::abs(m_hits.back().x - player->getPositionX()) > 4)
         m_hits.push_back({player->getPositionX(), player->getPositionY()});
+    if (m_snag < 0) m_snag = std::max(0.0, m_lastTime);
+    // Only the pieces the build itself put down exist yet, so this can't be tidied away later.
+    if (m_phase == Phase::Build && !m_ending && !m_realTime && m_try + 1 < kTries) {
+        m_ending = true;
+        queueInMainThread([this] {
+            if (m_phase != Phase::Build || !m_ending) return;
+            stop();
+            for (auto& obj : m_temp) m_editor->removeObject(obj, true);
+            m_temp.clear();
+            retry();
+        });
+    }
+}
+
+// Keep the part that worked and build on from shortly before the snag. False when out of tries.
+bool Runner::retry() {
+    if (m_realTime || ++m_try >= kTries) return false;
+    for (auto& o : m_objects) m_editor->removeObject(o.object, true);
+    m_objects.clear();
+    m_rerolls.snag(std::max(0.0, m_snag));
+    startBuild();
+    return true;
 }
 
 void Runner::stop() {
@@ -182,13 +206,7 @@ void Runner::ended() {
         });
         m_report.removed += removed;
         if (++m_pass < 3) return start(Phase::Check);
-    } else if ((!m_hits.empty() || m_report.match < 97) && !m_realTime && ++m_try < 5) {
-        // Something solid is in the way. Build a different version instead of leaving it broken.
-        for (auto& o : m_objects) m_editor->removeObject(o.object, true);
-        m_objects.clear();
-        m_cfg.seed += 1000;
-        return startBuild();
-    }
+    } else if ((!m_hits.empty() || m_report.match < 97) && retry()) return;
     finish(false);
 }
 

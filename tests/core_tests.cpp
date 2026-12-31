@@ -15,7 +15,7 @@ static int fails = 0;
 
 struct Sim {
     PlayerSample p; std::map<int, std::vector<Put>> objs; std::set<std::pair<float, float>> used;
-    bool down = false; double speed = 311.58, robotT = 0;
+    bool down = false; double speed = 311.58, robotT = 0, firstHit = -1;
     int ringHits = 0, wasted = 0, crashes = 0; std::vector<Point> hits;
     Sim() { p.y = 105; p.ground = true; }
     void add(Put o) {
@@ -100,7 +100,7 @@ struct Sim {
             else if (std::abs(o.y - p.y) < hh + h - 5) bad = true;
         });
         p.half = keep;
-        if (bad || p.y > 1500) { ++crashes; hits.push_back({p.x, p.y}); }
+        if (bad || p.y > 1500) { if (firstHit < 0) firstHit = p.t; ++crashes; hits.push_back({p.x, p.y}); }
         if (p.y < 90 + keep) { p.y = 90 + keep; p.vy = 0; p.ground = !p.flipped; }
         if (p.ground && down && p.mode == Mode::Cube) { p.vy = 603 * s; p.ground = false; }
     }
@@ -109,16 +109,17 @@ struct Sim {
 static Analysis song(double bpm) { Analysis a; a.bpm = bpm; a.length = 90; a.energy.assign(400, .6f); return a; }
 
 static int retries = 0, snags = 0;
-static void run(char const* name, Mode m, std::vector<Tap> taps, double diff, bool strict = true, uint32_t seed = 1, int attempt = 0) {
-    Settings cfg; cfg.seed = seed + 1000 * attempt; cfg.difficulty = diff; cfg.autoModes = m == Mode::Auto;
+static void run(char const* name, Mode m, std::vector<Tap> taps, double diff, bool strict = true, uint32_t seed = 1, int attempt = 0, Rerolls rerolls = {}) {
+    Settings cfg; cfg.seed = seed; cfg.difficulty = diff; cfg.autoModes = m == Mode::Auto;
     Take t; t.taps = taps; if (m != Mode::Auto) t.modes = {{0, m}}; t.end = taps.back().end() + 1;
     auto line = makeTimeline(t, song(140), 0, cfg);
-    LiveBuilder b(line, cfg); Sim s; Step st; double const dt = 1 / 240.;
+    LiveBuilder b(line, cfg, rerolls); Sim s; Step st; double const dt = 1 / 240.;
     while (!b.done(s.p.t)) { b.tick(s.p, st); for (auto& o : st.puts) s.add(o); for (bool d : st.input) s.press(d); s.step(dt); }
     size_t downs = std::count_if(b.inputs().begin(), b.inputs().end(), [](auto& i) { return i.down; });
     CHECK(downs == line.taps.size(), "%s: %zu presses for %zu taps", name, downs, line.taps.size());
     if (strict) CHECK(s.wasted <= int(line.taps.size() / 100), "%s: %d taps did nothing", name, s.wasted);
     int buildHits = s.crashes;
+    double snag = s.firstHit;
     auto extra = dress(b.path(), b.puts(), line, cfg);
     size_t removed = 0; double drift = 0; int left = 0;
     for (int pass = 0; pass < 3; ++pass) { // same objects from the start, same inputs
@@ -127,9 +128,9 @@ static void run(char const* name, Mode m, std::vector<Tap> taps, double diff, bo
         for (auto& w : b.path()) { drift = std::max(drift, double(std::abs(w.y - v.p.y)));
             for (; i < b.inputs().size() && b.inputs()[i].t <= v.p.t + 1e-9; ++i) v.press(b.inputs()[i].down);
             v.step(dt); }
-        left = v.crashes; if (!left) break; removed += cull(extra, v.hits);
+        left = v.crashes; if (snag < 0) snag = v.firstHit; if (!left) break; removed += cull(extra, v.hits);
     }
-    if (left && attempt < 4) { ++retries; return run(name, m, taps, diff, strict, seed, attempt + 1); }
+    if (left && attempt < 11) { ++retries; rerolls.snag(snag); return run(name, m, taps, diff, strict, seed, attempt + 1, rerolls); }
     if (!strict && (left || drift >= 2)) { ++snags; return; } // the mod reports these to the player
     CHECK(left == 0, "%s: still %d crash ticks", name, left);
     CHECK(drift < 2, "%s: replay drifts %.1f", name, drift);

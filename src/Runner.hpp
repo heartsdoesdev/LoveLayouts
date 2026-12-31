@@ -14,9 +14,7 @@ public:
 
     static Runner& get() { static Runner r; return r; }
 
-    // plan is asked for a fresh timeline on every attempt
-    using Planner = std::function<love::Timeline(love::Settings const&)>;
-    void build(LevelEditorLayer* editor, Planner plan, love::Settings cfg, bool realTime, Done done);
+    void build(LevelEditorLayer* editor, love::Timeline line, love::Settings cfg, bool realTime, Done done);
     void watch(Done done);
     void removeLayout();
     void editorClosed();
@@ -36,6 +34,8 @@ private:
     struct Placed { love::Put put; geode::Ref<GameObject> object; };
     void start(Phase phase);
     void startBuild();
+    bool retry();
+    static constexpr int kTries = 12;
     void stop();
     void ended();
     void finish(bool stopped);
@@ -47,7 +47,6 @@ private:
     LevelEditorLayer* m_editor = nullptr;
     std::optional<love::LiveBuilder> m_builder;
     love::Timeline m_line;
-    Planner m_plan;
     love::Settings m_cfg;
     love::Step m_step;
     std::vector<geode::Ref<GameObject>> m_temp;
@@ -55,6 +54,8 @@ private:
     std::vector<love::PlayerSample> m_path;
     std::vector<love::InputEvent> m_inputs;
     std::vector<love::Point> m_hits;
+    love::Rerolls m_rerolls;
+    double m_snag = -1; // when this run first went wrong
     std::vector<love::Put> m_live, m_extra;
     Report m_report;
     Done m_done;

@@ -11,8 +11,8 @@ constexpr double kArm = 0.009;    // orbs go down about two ticks before the cli
 constexpr double kLongHold = 0.3; // holds longer than this want a dash orb
 }
 
-LiveBuilder::LiveBuilder(Timeline timeline, Settings cfg)
-    : m_line(std::move(timeline)), m_cfg(cfg), m_rng(cfg.seed) {}
+LiveBuilder::LiveBuilder(Timeline timeline, Settings cfg, Rerolls rerolls)
+    : m_line(std::move(timeline)), m_cfg(cfg), m_rerolls(std::move(rerolls)), m_rng(cfg.seed) {}
 
 void LiveBuilder::put(Step& out, Put p) {
     out.puts.push_back(p);
@@ -90,6 +90,19 @@ void LiveBuilder::takeOff(float surfaceY, Mode mode) {
     }
 }
 
+// The snag may be a planned portal, not a choice made here: move the coming ones, or drop them.
+void LiveBuilder::replan(double t) {
+    double const shift = 0.06 * double(m_rng() % 5);
+    for (size_t i = m_mode; i < m_line.modes.size() && m_line.modes[i].t < t + 4; ++i) m_line.modes[i].t += shift;
+    for (size_t i = m_twist; i < m_line.twists.size() && m_line.twists[i].t < t + 4;) {
+        auto& twist = m_line.twists[i];
+        twist.t += shift;
+        bool const starts = twist.kind == Twist::Mini || twist.kind == Twist::FlipUp;
+        if (starts && m_rng() % 2) m_line.twists.erase(m_line.twists.begin() + ptrdiff_t(i));
+        else ++i;
+    }
+}
+
 // Solid ground is deadly to a wave, so nothing new goes down just before one starts.
 bool LiveBuilder::waveSoon(PlayerSample const& p) const {
     if (m_want == Mode::Wave && p.mode != Mode::Wave) return true;
@@ -151,6 +164,10 @@ void LiveBuilder::portalPut(Step& out, PlayerSample const& p, int id, float reac
 void LiveBuilder::tick(PlayerSample const& p, Step& out) {
     out.puts.clear();
     out.input.clear();
+    for (auto const& list = m_rerolls.list(); m_reroll < list.size() && p.t >= list[m_reroll].first; ++m_reroll) {
+        m_rng.seed(m_cfg.seed + 7919 * list[m_reroll].second);
+        replan(p.t);
+    }
     float const speed = m_path.empty() || p.t <= m_path.back().t
         ? 311.f : float((p.x - m_path.back().x) / (p.t - m_path.back().t));
     // A spider teleport sweeps everything in between, which has to stay clear too.
@@ -196,6 +213,7 @@ void LiveBuilder::tick(PlayerSample const& p, Step& out) {
         constexpr int ids[] = {id::GravityUp, id::GravityNormal, id::Mini, id::Big};
         auto kind = m_line.twists[m_twist].kind;
         bool const flip = kind == Twist::FlipUp || kind == Twist::FlipDown;
+        if (kind == Twist::Big && p.half > 14) { ++m_twist; continue; } // never went mini
         if (flip && p.flipped == (kind == Twist::FlipUp)) { ++m_twist; continue; } // already that way
         if (flip && !steady) {
             if (kind == Twist::FlipUp && p.t > m_line.twists[m_twist].t + 1.5) { ++m_twist; continue; }
