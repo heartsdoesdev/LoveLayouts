@@ -129,9 +129,9 @@ void LiveBuilder::tick(PlayerSample const& p, Step& out) {
                                       : std::ceil((foot + 1.5f) / kCell) * kCell;
                 float gap = sign * (foot - next);
                 bool soon = until < 0.16 && until > 0.03 && !nextLong && !(sign > 0 && foot > kTall);
-                bool far = sign * (m_lastSurface - next) >= m_drop * kCell - 1 && !(nextLong && until < 0.4);
+                bool fellFar = sign * (m_lastSurface - next) >= m_drop * kCell - 1 && !(nextLong && until < 0.4);
                 bool tooHigh = sign < 0 && next > kGround + kCell * 9;
-                if (gap < 16 && (soon || far || tooHigh)) {
+                if (gap < 16 && (soon || fellFar || tooHigh)) {
                     m_hasLanding = true;
                     m_landing = next;
                     surface(out, next, sign, p.x - kHalf, p.x + kCell);

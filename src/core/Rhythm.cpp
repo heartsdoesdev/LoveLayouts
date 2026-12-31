@@ -101,13 +101,13 @@ Analysis analyze(std::vector<float> const& mono, int sr) {
     out.bpm = fine;
     out.firstBeat = phase / fps;
 
-    int const near = std::max(1, int(fps * 0.05));
+    int const reach = std::max(1, int(fps * 0.05));
     float const thresh = float(mean * 0.6 + 0.15);
-    for (size_t i = near; i + near < frames; ++i) {
+    for (size_t i = reach; i + reach < frames; ++i) {
         if (env[i] < thresh) continue;
-        if (*std::max_element(env.begin() + (i - near), env.begin() + (i + near + 1)) == env[i]) {
+        if (*std::max_element(env.begin() + (i - reach), env.begin() + (i + reach + 1)) == env[i]) {
             out.onsets.push_back(i / fps);
-            i += near;
+            i += reach;
         }
     }
 
