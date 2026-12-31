@@ -14,8 +14,8 @@ constexpr double kLongHold = 0.3; // holds longer than this want a dash orb
 LiveBuilder::LiveBuilder(Timeline timeline, Settings cfg)
     : m_line(std::move(timeline)), m_cfg(cfg), m_rng(cfg.seed) {}
 
-void LiveBuilder::put(Step& out, int id, float x, float y) {
-    out.puts.push_back({id, x, y});
+void LiveBuilder::put(Step& out, Put p) {
+    out.puts.push_back(p);
     m_puts.push_back(out.puts.back());
 }
 
@@ -32,14 +32,15 @@ void LiveBuilder::surface(Step& out, float top, float sign, float fromX, float t
     for (int c = int(std::floor(fromX / kCell)); c <= int(std::floor(toX / kCell)); ++c)
         if (!m_cells.contains({c, row}) && !crossed(c * kCell + kHalf, cy)) {
             m_cells.insert({c, row});
-            put(out, id::Block, c * kCell + kHalf, cy);
+            if (m_slabs) put(out, id::Slab, c * kCell + kHalf, top - sign * 7);
+            else put(out, id::Block, c * kCell + kHalf, cy);
         }
 }
 
 // The finished level has every block from the start, so none may sit where the player already was.
-bool LiveBuilder::crossed(float x, float y) const {
+bool LiveBuilder::crossed(float x, float y, float hh) const {
     for (auto it = m_trail.rbegin(); it != m_trail.rend() && it->x > x - 32; ++it)
-        if (std::abs(it->x - x) < 30 && std::abs(it->y - y) < 29.6f) return true;
+        if (std::abs(it->x - x) < 15 + it->half && std::abs(it->y - y) < hh + it->half - .4f) return true;
     return false;
 }
 
@@ -51,8 +52,18 @@ void LiveBuilder::placeOrb(Step& out, PlayerSample const& p, Tap const& tap) {
     if (tap.dur >= kLongHold) return put(out, id::OrbDash, x, p.y);
     if (p.mode == Mode::Ball || p.mode == Mode::Spider) return put(out, id::OrbBlue, x, p.y);
     double gap = m_tap + 1 < m_line.taps.size() ? m_line.taps[m_tap + 1].t - tap.t : 1.0;
+    float const height = (p.y - kGround) / kCell;
+    int const roll = int(m_rng() % 100);
     int orb = id::OrbYellow;
-    if (p.y > kTall) orb = id::OrbBlack; // bring it back down
+    if (p.t - m_flippedSince < 0.4 || p.t - m_flipPortal < 0.25) {
+        orb = id::OrbBlack; // only just turned over: a jump would slam back into where it came from
+    } else if (p.flipped) {
+        // Upside down: sooner or later an orb brings it back.
+        if (height > 9 || (p.t - m_flippedSince > 1.2 && roll < 45)) orb = id::OrbBlue;
+        else if (gap < 0.28) orb = id::OrbPink;
+    } else if (p.y > kTall) orb = roll < 80 ? id::OrbBlack : id::OrbYellow;
+    else if (roll < 14 && gap > 0.3) orb = id::OrbBlue;
+    else if (roll < 26 && gap > 0.45 && p.t - m_airSince > 0.25 && p.y - m_lastSurface > 95) orb = id::OrbGreen;
     else if (gap < 0.28) orb = id::OrbPink;
     else if (gap > 0.7) orb = id::OrbRed;
     put(out, orb, x, p.y);
@@ -60,6 +71,7 @@ void LiveBuilder::placeOrb(Step& out, PlayerSample const& p, Tap const& tap) {
 
 void LiveBuilder::takeOff(float surfaceY, Mode mode) {
     m_lastSurface = surfaceY;
+    m_slabs = m_rng() % 4 == 0; // some platforms are thin
     if (mode == Mode::Ball || mode == Mode::Spider) m_drop = 3 + int(m_rng() % 3);
     else m_drop = int(m_rng() % 4) - 1 + int(std::max(0.f, surfaceY - kGround) / kCell / 4);
 }
@@ -72,12 +84,13 @@ void LiveBuilder::tick(PlayerSample const& p, Step& out) {
     // A spider teleport sweeps everything in between, which has to stay clear too.
     if (!m_path.empty())
         for (float d = p.y - m_path.back().y, k = 15; std::abs(d) > 45 && k < std::abs(d); k += 15)
-            m_trail.push_back({p.x, p.y - (d > 0 ? k : -k)});
-    m_trail.push_back({p.x, p.y});
+            m_trail.push_back({p.x, p.y - (d > 0 ? k : -k), p.half});
+    m_trail.push_back({p.x, p.y, p.half});
     m_path.push_back(p);
     float const sign = p.flipped ? -1.f : 1.f;
-    float const foot = p.y - sign * kHalf;
+    float const foot = p.y - sign * p.half;
 
+    if (m_path.size() > 1 && m_path[m_path.size() - 2].flipped != p.flipped) m_flippedSince = p.t;
     if (m_down && p.t >= m_release) press(out, p.t, false);
 
     // Portals go just ahead, at the point where the player first touches them.
@@ -92,11 +105,15 @@ void LiveBuilder::tick(PlayerSample const& p, Step& out) {
         float y = ahead(kPortalReach, 45);
         put(out, id::portal(m_want), p.x + kPortalReach, y);
         // Gravity only stays flipped in modes that can flip it back themselves.
-        if (p.flipped && m_want != Mode::Ball && m_want != Mode::Spider && m_want != Mode::Swing)
+        if (p.flipped && m_want != Mode::Ball && m_want != Mode::Spider && m_want != Mode::Swing) m_flipPortal = p.t;
+        if (m_flipPortal == p.t)
             put(out, id::GravityNormal, p.x + kPortalReach, y);
         m_portalAt = p.t;
     };
-    if (m_mode < m_line.modes.size() && p.t >= m_line.modes[m_mode].t) {
+    // Turning gravity round while dropping onto something would slam into it. Wait for a good moment.
+    bool const steady = p.ground || p.dashing || p.vy * sign > 200;
+    if (m_mode < m_line.modes.size() && p.t >= m_line.modes[m_mode].t
+        && (!p.flipped || steady || isFlying(p.mode) || p.t > m_line.modes[m_mode].t + 0.6)) {
         m_want = m_line.modes[m_mode++].mode;
         m_retried = m_hasLanding = false;
         portal();
@@ -104,6 +121,20 @@ void LiveBuilder::tick(PlayerSample const& p, Step& out) {
     } else if (m_portalAt >= 0 && p.mode != m_want && !m_retried && p.t > m_portalAt + 0.25) {
         m_retried = true;
         portal();
+    }
+
+    while (m_twist < m_line.twists.size() && p.t >= m_line.twists[m_twist].t) {
+        constexpr int ids[] = {id::GravityUp, id::GravityNormal, id::Mini, id::Big};
+        auto kind = m_line.twists[m_twist].kind;
+        bool const flip = kind == Twist::FlipUp || kind == Twist::FlipDown;
+        if (flip && p.flipped == (kind == Twist::FlipUp)) { ++m_twist; continue; } // already that way
+        if (flip && !steady) {
+            if (kind == Twist::FlipUp && p.t > m_line.twists[m_twist].t + 1.5) { ++m_twist; continue; }
+            break;
+        }
+        ++m_twist;
+        if (flip) m_flipPortal = p.t;
+        put(out, ids[kind], p.x + kPortalReach, ahead(kPortalReach, 45));
     }
 
     bool const surfaces = !isFlying(p.mode);
@@ -118,12 +149,17 @@ void LiveBuilder::tick(PlayerSample const& p, Step& out) {
             m_lastSurface = top;
             // Dash orbs need air, so let the platform run out just before one.
             bool runOut = nextLong && p.mode != Mode::Spider && until < 0.14 + 45.0 / std::max(100.f, speed);
-            if (!runOut && std::abs(foot - top) < 4) surface(out, top, sign, p.x - kHalf, p.x + kCell);
+            if (!runOut && std::abs(foot - top) < 4) surface(out, top, sign, p.x - p.half, p.x + kCell);
         } else {
-            if (m_wasGround) takeOff(m_lastSurface, p.mode);
+            if (m_wasGround) { takeOff(m_lastSurface, p.mode); m_airSince = p.t; }
+            if (p.flipped != m_wasFlipped) { // now falling to the other side
+                m_lastSurface = foot;
+                m_drop = 3 + int(m_rng() % 3);
+                m_hasLanding = false;
+            }
             if (m_hasLanding) {
                 if (sign * (foot - m_landing) < -12) m_hasLanding = false; // missed it
-                else surface(out, m_landing, sign, p.x - kHalf, p.x + kCell);
+                else surface(out, m_landing, sign, p.x - p.half, p.x + kCell);
             } else if (p.vy * sign <= 0 && !p.dashing) {
                 float next = sign > 0 ? std::floor((foot - 1.5f) / kCell) * kCell
                                       : std::ceil((foot + 1.5f) / kCell) * kCell;
@@ -134,12 +170,28 @@ void LiveBuilder::tick(PlayerSample const& p, Step& out) {
                 if (gap < 16 && (soon || fellFar || tooHigh)) {
                     m_hasLanding = true;
                     m_landing = next;
-                    surface(out, next, sign, p.x - kHalf, p.x + kCell);
+                    surface(out, next, sign, p.x - p.half, p.x + kCell);
                 }
             }
         }
     } else m_hasLanding = false;
+
+    // Nothing to click for a while? Bounce along on pads, on the beat.
+    int const beat = int(std::floor((p.t - m_line.origin) / m_line.beat));
+    if (beat != m_lastBeat && surfaces && p.ground && m_wasGround && p.mode != Mode::Spider && !m_down && until > 0.95
+        && m_line.end - p.t > 1.5 && m_rng() % 100 < 70) {
+        bool nextMark = m_mode < m_line.modes.size() && m_line.modes[m_mode].t - p.t < 0.5;
+        bool nextTwist = m_twist < m_line.twists.size() && m_line.twists[m_twist].t - p.t < 0.5;
+        if (!nextMark && !nextTwist) {
+            unsigned roll = m_rng() % 10;
+            int pad = until > 1.5 && roll < 3 ? id::PadRed : roll < 7 ? id::PadYellow : id::PadPink;
+            float cellY = std::round(foot / kCell) * kCell + sign * kHalf;
+            put(out, Put{pad, p.x + 31, cellY, sign < 0 ? 180.f : 0.f, false, true});
+        }
+    }
+    m_lastBeat = beat;
     m_wasGround = p.ground;
+    m_wasFlipped = p.flipped;
 
     if (!hasTap) return;
     auto const tap = m_line.taps[m_tap];
@@ -148,12 +200,13 @@ void LiveBuilder::tick(PlayerSample const& p, Step& out) {
         if (surfaces && !p.ground) placeOrb(out, p, tap);
         else if (p.mode == Mode::Spider) {
             // Somewhere to teleport to, on the other side.
+            m_slabs = false;
             float from = std::round(foot / kCell) * kCell;
             for (int n = 3 + int(m_rng() % 4), tries = 0; tries < 6; ++tries, ++n) {
                 float to = from + sign * kCell * n;
                 if (sign < 0 && to <= kGround + 1) break; // the ground will do
                 if (crossed(std::floor(p.x / kCell) * kCell + kHalf, to + sign * kHalf)) continue;
-                surface(out, to, -sign, p.x - kHalf, p.x + kCell);
+                surface(out, to, -sign, p.x - p.half, p.x + kCell);
                 break;
             }
         } else if ((p.mode == Mode::Ufo || p.mode == Mode::Swing) && tap.dur >= kLongHold && !p.ground)

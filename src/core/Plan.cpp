@@ -118,6 +118,25 @@ Timeline makeTimeline(Take const& take, Analysis const& song, double songStart, 
         current = m.mode;
     }
 
+    out.beat = beat;
+    out.origin = origin;
+    // Mix it up inside sections: upside-down runs and mini runs, two bars at a time.
+    auto modeAt = [&](double t) { Mode m = Mode::Cube; for (auto const& k : out.modes) if (k.t <= t) m = k.mode; return m; };
+    for (double a = first + beat * 8; a + beat * 8 < out.end; a += beat * 8) {
+        double from = clearOfHolds(a, out.taps), to = clearOfHolds(a + beat * 8 - 0.3, out.taps);
+        bool sameMode = std::none_of(out.modes.begin(), out.modes.end(), [&](ModeMark const& m) { return m.t > a - 0.3 && m.t < to + 0.2; });
+        if (a < beat || !sameMode || to - from < beat * 3) continue;
+        Mode m = modeAt(a);
+        unsigned roll = rng() % 100;
+        if ((m == Mode::Cube || m == Mode::Robot) && roll < 34) {
+            out.twists.push_back({from, Twist::FlipUp});
+            out.twists.push_back({to, Twist::FlipDown});
+        } else if (roll > 74) {
+            out.twists.push_back({from, Twist::Mini});
+            out.twists.push_back({to, Twist::Big});
+        }
+    }
+
     int speed = 1;
     if (!cfg.autoSpeed) {
         if (cfg.fixedSpeed != 1) out.speeds.push_back({0, cfg.fixedSpeed});

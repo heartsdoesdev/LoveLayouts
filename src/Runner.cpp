@@ -1,4 +1,5 @@
 #include "Runner.hpp"
+#include <Geode/binding/Standalones.hpp>
 #include <algorithm>
 #include <cmath>
 #include <unordered_set>
@@ -12,6 +13,7 @@ static PlayerSample sample(PlayerObject* p, double t) {
     s.x = p->getPositionX();
     s.y = p->getPositionY();
     s.vy = p->m_yVelocity;
+    s.half = p->m_vehicleSize < 0.9f ? 9.f : 15.f;
     s.ground = p->m_isOnGround;
     s.flipped = p->m_isUpsideDown;
     s.dashing = p->m_isDashing;
@@ -35,12 +37,19 @@ void Runner::build(LevelEditorLayer* editor, Timeline line, Settings cfg, bool r
     m_done = std::move(done);
     m_realTime = realTime;
     m_objects.clear(); // an earlier layout stays in the level, but is no longer ours
+    m_line = std::move(line);
+    m_try = 0;
+    startBuild();
+}
+
+void Runner::startBuild() {
     m_inputs.clear();
     m_path.clear();
     m_live.clear();
     m_extra.clear();
     m_pass = 0;
-    m_builder.emplace(std::move(line), cfg);
+    m_report.removed = 0;
+    m_builder.emplace(m_line, m_cfg);
     start(Phase::Build);
 }
 
@@ -76,7 +85,13 @@ void Runner::banner(std::string const& text) {
 }
 
 GameObject* Runner::create(Put const& put) {
-    return m_editor->createObject(put.id, {put.x, put.y}, true);
+    CCPoint at{put.x, put.y};
+    // The same nudge the editor gives spikes, pads and so on, to seat them in their cell.
+    if (put.snap) at = put.rot == 180.f ? at - offsetForKey(put.id) : at + offsetForKey(put.id);
+    auto obj = m_editor->createObject(put.id, at, true);
+    if (obj && put.rot != 0) obj->setRotation(put.rot);
+    if (obj && put.flipX) obj->setFlipX(true);
+    return obj;
 }
 
 void Runner::press(bool down) {
@@ -162,6 +177,12 @@ void Runner::ended() {
         });
         m_report.removed += removed;
         if (++m_pass < 3) return start(Phase::Check);
+    } else if ((!m_hits.empty() || m_report.match < 97) && !m_realTime && ++m_try < 3) {
+        // Something solid is in the way. Build a different version instead of leaving it broken.
+        for (auto& o : m_objects) m_editor->removeObject(o.object, true);
+        m_objects.clear();
+        m_cfg.seed += 1000;
+        return startBuild();
     }
     finish(false);
 }

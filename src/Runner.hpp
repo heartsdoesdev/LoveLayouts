@@ -33,6 +33,7 @@ public:
 private:
     struct Placed { love::Put put; geode::Ref<GameObject> object; };
     void start(Phase phase);
+    void startBuild();
     void stop();
     void ended();
     void finish(bool stopped);
@@ -43,6 +44,7 @@ private:
     Phase m_phase = Phase::Idle;
     LevelEditorLayer* m_editor = nullptr;
     std::optional<love::LiveBuilder> m_builder;
+    love::Timeline m_line;
     love::Settings m_cfg;
     love::Step m_step;
     std::vector<geode::Ref<GameObject>> m_temp;
@@ -55,7 +57,7 @@ private:
     Done m_done;
     double m_zero = -1, m_lastTime = -1;
     size_t m_input = 0, m_sample = 0, m_good = 0, m_compared = 0;
-    int m_pass = 0;
+    int m_pass = 0, m_try = 0;
     bool m_realTime = false, m_injecting = false, m_ending = false, m_stopping = false, m_ignoreDamage = false;
     geode::Ref<cocos2d::CCLabelBMFont> m_banner = nullptr;
 };

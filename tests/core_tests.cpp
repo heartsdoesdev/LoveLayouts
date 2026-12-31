@@ -6,27 +6,43 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <map>
+#include <set>
 #include <random>
 using namespace love;
 static int fails = 0;
 #define CHECK(c, ...) do { if (!(c)) { ++fails; std::printf("FAIL %s:%d ", #c, __LINE__); std::printf(__VA_ARGS__); std::puts(""); } } while (0)
 
 struct Sim {
-    PlayerSample p{0, 0, 105, 0, true};
-    std::vector<Put> objs; bool down = false, fresh = false; double speed = 311.58;
-    int ringHits = 0, wasted = 0, crashes = 0; std::vector<Point> hits; double robotT = 0; std::set<std::pair<float, float>> used;
-    bool near(Put const& o, float hw, float hh) { return std::abs(o.x - p.x) < hw + 15 && std::abs(o.y - p.y) < hh + 15; }
+    PlayerSample p; std::map<int, std::vector<Put>> objs; std::set<std::pair<float, float>> used;
+    bool down = false; double speed = 311.58, robotT = 0;
+    int ringHits = 0, wasted = 0, crashes = 0; std::vector<Point> hits;
+    Sim() { p.y = 105; p.ground = true; }
+    void add(Put o) {
+        if (o.snap) { // stands in for the game's offsetForKey
+            float dy = o.id == 35 || o.id == 140 || o.id == 1332 ? -13 : o.id == 39 ? -8 : o.id == 1715 ? -7 : 0;
+            o.y += o.rot == 180 ? -dy : dy;
+        }
+        objs[int(std::floor(o.x / 30))].push_back(o);
+    }
+    template <class F> void around(F f) { int c = int(std::floor(p.x / 30)); for (int k = c - 2; k <= c + 2; ++k) if (auto it = objs.find(k); it != objs.end()) for (auto& o : it->second) f(o); }
+    bool touch(Put const& o, float hw, float hh) { return std::abs(o.x - p.x) < hw + p.half && std::abs(o.y - p.y) < hh + p.half; }
+    double sg() { return p.flipped ? -1 : 1; }
     void press(bool d) {
         down = d; if (!d) { p.dashing = false; robotT = 0; return; }
-        double s = p.flipped ? -1 : 1;
-        for (auto& o : objs) if (near(o, 18, 18) && !used.contains({o.x, o.y})) {
-            if (o.id == 36 || o.id == 141 || o.id == 1333 || o.id == 84 || o.id == 1330 || o.id == 1704) used.insert({o.x, o.y});
+        double s = sg(); bool done = false;
+        around([&](Put& o) {
+            if (done || !touch(o, 18, 18) || used.contains({o.x, o.y})) return;
             double v = o.id == 36 ? 603 : o.id == 141 ? 430 : o.id == 1333 ? 830 : 0;
-            if (v) { p.vy = v * s; p.ground = false; ++ringHits; return; }
-            if (o.id == 84) { p.flipped = !p.flipped; p.vy = 250 * s; p.ground = false; ++ringHits; return; }
-            if (o.id == 1330) { p.vy = -800 * s; ++ringHits; return; }
-            if (o.id == 1704) { p.dashing = true; p.vy = 0; p.ground = false; ++ringHits; return; }
-        }
+            if (v) p.vy = v * s;
+            else if (o.id == 84) { p.flipped = !p.flipped; p.vy = 250 * s; }
+            else if (o.id == 1022) { p.flipped = !p.flipped; p.vy = -603 * s; }
+            else if (o.id == 1330) p.vy = -800 * s;
+            else if (o.id == 1704) { p.dashing = true; p.vy = 0; }
+            else return;
+            used.insert({o.x, o.y}); p.ground = false; ++ringHits; done = true;
+        });
+        if (done) return;
         switch (p.mode) {
             case Mode::Cube: if (p.ground) { p.vy = 603 * s; p.ground = false; } else ++wasted; break;
             case Mode::Robot: if (p.ground) { p.vy = 330 * s; p.ground = false; robotT = .25; } else ++wasted; break;
@@ -36,58 +52,69 @@ struct Sim {
             case Mode::Spider: {
                 if (!p.ground) { ++wasted; break; }
                 double best = s > 0 ? 1e9 : 90;
-                for (auto& o : objs) if (o.id == 1 && std::abs(o.x - p.x) < 29) {
+                around([&](Put& o) { if (o.id != 1 || std::abs(o.x - p.x) >= 15 + p.half) return;
                     double f = o.y - s * 15;
-                    if (s > 0 ? f > p.y && f < best : f < p.y && f > best) best = f;
-                }
+                    if (s > 0 ? f > p.y && f < best : f < p.y && f > best) best = f; });
                 if (best > 1e8) { ++wasted; break; }
-                p.y = best - s * 15; p.flipped = !p.flipped; p.vy = 0; break; }
+                p.y = best - s * p.half; p.flipped = !p.flipped; p.vy = 0; break; }
             default: break;
         }
     }
     void step(double dt) {
-        for (auto& o : objs) {
-            if (std::abs(o.x - p.x) > 60) continue;
-            for (int m = 1; m <= 8; ++m) if (o.id == id::portal(Mode(m)) && near(o, 17, 43)) p.mode = Mode(m);
-            if (o.id == 10 && near(o, 12, 37)) p.flipped = false;
+        around([&](Put& o) {
+            for (int m = 1; m <= 8; ++m) if (o.id == id::portal(Mode(m)) && touch(o, 17, 43)) p.mode = Mode(m);
+            if (o.id == 10 && touch(o, 12, 37)) p.flipped = false;
+            if (o.id == 11 && touch(o, 12, 37)) p.flipped = true;
+            if (o.id == 101 && touch(o, 15, 45)) p.half = 9;
+            if (o.id == 99 && touch(o, 15, 45)) p.half = 15;
             static double sp[] = {251.16, 311.58, 387.42, 468, 576};
-            for (int k = 0; k < 5; ++k) if (o.id == id::Speed[k] && near(o, 15, 22)) speed = sp[k];
-        }
-        double s = p.flipped ? -1 : 1, g = 2794;
-        if (p.mode == Mode::Wave) { p.vy = (down ? 1 : -1) * s * speed; }
+            for (int k = 0; k < 5; ++k) if (o.id == id::Speed[k] && touch(o, 15, 22)) speed = sp[k];
+            double pad = o.id == 35 ? 864 : o.id == 140 ? 560 : o.id == 1332 ? 1050 : 0;
+            if (pad && touch(o, 12, 3) && used.insert({o.x, o.y}).second) { p.vy = pad * sg(); p.ground = false; }
+        });
+        double s = sg(), g = 2794;
+        if (p.mode == Mode::Wave) p.vy = (down ? 1 : -1) * s * speed * (p.half < 15 ? 2 : 1);
         else if (p.mode == Mode::Ship) p.vy = std::clamp(p.vy + (down ? 1 : -1) * s * 1100 * dt, -400., 400.);
         else if (p.mode == Mode::Swing) p.vy = std::clamp(p.vy - s * 1300 * dt, -400., 400.);
-        else if (p.mode == Mode::Ufo) p.vy = std::max(p.vy - s * 1700 * dt, -400.);
+        else if (p.mode == Mode::Ufo) p.vy = std::clamp(p.vy - s * 1700 * dt, -420., 420.);
         else if (robotT > 0) robotT -= dt;
-        else p.vy = std::clamp(p.vy - s * g * (p.mode == Mode::Ball ? .6 : 1) * dt, -810., 1000.);
+        else p.vy = std::clamp(p.vy - s * g * (p.mode == Mode::Ball ? .6 : 1) * dt, -1100., 1100.);
         if (p.dashing) p.vy = 0;
         p.x += speed * dt; p.y += p.vy * dt; p.t += dt; p.ground = false;
-        double h = p.mode == Mode::Wave ? 5 : 15; bool bad = false;
-        for (auto& o : objs) {
-            if (o.id == 8 && std::abs(o.x - p.x) < 18 && std::abs(o.y - p.y) < 21) bad = true;
-            if (o.id != 1 || std::abs(o.x - p.x) >= 15 + h || std::abs(o.y - p.y) >= 15 + h) continue;
-            double up = o.y + 15 + h - p.y, dn = p.y - (o.y - 15 - h);
+        float const keep = p.half; if (p.mode == Mode::Wave) p.half = keep / 3; double h = p.half; bool bad = false;
+        around([&](Put& o) {
+            if ((o.id == 8 && touch(o, 3, 6)) || (o.id == 39 && touch(o, 3, 3)) || (o.id == 1715 && touch(o, 5, 5))) bad = true;
+            for (int k = 0; k < 3; ++k) if (o.id == id::Saw[k] && std::hypot(std::max(0., std::abs(o.x - p.x) - h), std::max(0., std::abs(o.y - p.y) - h)) < id::SawRadius[k]) bad = true;
+            float hh = o.id == 1903 ? 7 : 15;
+            if (o.id == 1743 && std::abs(o.x - p.x) < 15 && std::abs(o.y - p.y) < 15) { // solid lower right, then flips
+                float X = (o.x - p.x) * (o.flipX ? 1 : -1), Y = p.y - o.y; if (o.rot == 180) { X = -X; Y = -Y; }
+                if (Y < X) bad = true;
+            }
+            if ((o.id != 1 && o.id != 1903) || !touch(o, 15, hh)) return;
+            double up = o.y + hh + h - p.y, dn = p.y - (o.y - hh - h);
             bool canDn = isFlying(p.mode) || s < 0, canUp = isFlying(p.mode) || s > 0;
             if (p.mode == Mode::Wave) bad = true;
             else if (canUp && up < 11 && p.vy <= 0) { p.y += up - .001; p.vy = 0; p.ground = true; }
             else if (canDn && dn < 11 && p.vy >= 0) { p.y -= dn - .001; p.vy = 0; p.ground = true; }
-            else if (std::abs(o.y - p.y) < 25) bad = true;
-        }
-        if (bad) { if (getenv("DBG") && (hits.empty() || p.x - hits.back().x > 5)) { printf("  hit t%.3f x%.0f y%.1f vy%.0f mode%d flip%d dash%d:", p.t, p.x, p.y, p.vy, int(p.mode), p.flipped, p.dashing); for (auto& o : objs) if (std::abs(o.x - p.x) < 32 && std::abs(o.y - p.y) < 32) printf(" [%d %.0f,%.0f]", o.id, o.x, o.y); puts(""); } ++crashes; hits.push_back({p.x, p.y}); }
-        if (p.y < 90 + 15) { p.y = 105; p.vy = 0; p.ground = !p.flipped; }
-        if (isFlying(p.mode) && p.y > 390 - 15) { p.y = 375; p.vy = 0; p.ground = p.flipped; }
+            else if (std::abs(o.y - p.y) < hh + h - 5) bad = true;
+        });
+        p.half = keep;
+        if (bad || p.y > 1500) { ++crashes; hits.push_back({p.x, p.y}); }
+        if (p.y < 90 + keep) { p.y = 90 + keep; p.vy = 0; p.ground = !p.flipped; }
+        if (isFlying(p.mode) && p.y > 390 - keep) { p.y = 390 - keep; p.vy = 0; p.ground = p.flipped; }
         if (p.ground && down && p.mode == Mode::Cube) { p.vy = 603 * s; p.ground = false; }
     }
 };
 
 static Analysis song(double bpm) { Analysis a; a.bpm = bpm; a.length = 90; a.energy.assign(400, .6f); return a; }
 
-static void run(char const* name, Mode m, std::vector<Tap> taps, double diff, bool strict = true) {
-    Settings cfg; cfg.difficulty = diff; cfg.autoModes = m == Mode::Auto;
+static int retries = 0;
+static void run(char const* name, Mode m, std::vector<Tap> taps, double diff, bool strict = true, uint32_t seed = 1, int attempt = 0) {
+    Settings cfg; cfg.seed = seed; cfg.difficulty = diff; cfg.autoModes = m == Mode::Auto;
     Take t; t.taps = taps; if (m != Mode::Auto) t.modes = {{0, m}}; t.end = taps.back().end() + 1;
     auto line = makeTimeline(t, song(140), 0, cfg);
-    LiveBuilder b(line, cfg); Sim s; Step st; double const dt = 1 / 240.;
-    while (!b.done(s.p.t)) { b.tick(s.p, st); for (auto& o : st.puts) s.objs.push_back(o); for (bool d : st.input) s.press(d); s.step(dt); }
+    cfg.seed += 1000 * attempt; LiveBuilder b(line, cfg); Sim s; Step st; double const dt = 1 / 240.;
+    while (!b.done(s.p.t)) { b.tick(s.p, st); for (auto& o : st.puts) s.add(o); for (bool d : st.input) s.press(d); s.step(dt); }
     size_t downs = std::count_if(b.inputs().begin(), b.inputs().end(), [](auto& i) { return i.down; });
     CHECK(downs == line.taps.size(), "%s: %zu presses for %zu taps", name, downs, line.taps.size());
     if (strict) CHECK(s.wasted == 0, "%s: %d taps did nothing", name, s.wasted);
@@ -95,16 +122,29 @@ static void run(char const* name, Mode m, std::vector<Tap> taps, double diff, bo
     auto extra = dress(b.path(), b.puts(), cfg);
     size_t removed = 0; double drift = 0; int left = 0;
     for (int pass = 0; pass < 3; ++pass) { // same objects from the start, same inputs
-        Sim v; v.objs = b.puts(); v.objs.insert(v.objs.end(), extra.begin(), extra.end());
+        Sim v; for (auto& o : b.puts()) v.add(o); for (auto& o : extra) v.add(o);
         size_t i = 0; drift = 0;
         for (auto& w : b.path()) { drift = std::max(drift, double(std::abs(w.y - v.p.y)));
             for (; i < b.inputs().size() && b.inputs()[i].t <= v.p.t + 1e-9; ++i) v.press(b.inputs()[i].down);
             v.step(dt); }
         left = v.crashes; if (!left) break; removed += cull(extra, v.hits);
     }
+    if (left && attempt < 2) { ++retries; return run(name, m, taps, diff, strict, seed, attempt + 1); }
     CHECK(left == 0, "%s: still %d crash ticks", name, left);
     CHECK(drift < 2, "%s: replay drifts %.1f", name, drift);
-    std::printf("%-14s taps %3zu orbs %3d wasted %d buildhits %d | objects %4zu + %4zu, %zu culled, drift %.2f\n", name, line.taps.size(), s.ringHits, s.wasted, buildHits, b.puts().size(), extra.size(), removed, drift);
+    // Skip each click in turn: a good layout kills you for it.
+    int needed = 0, tried = 0; { Sim v; for (auto& o : b.puts()) v.add(o); for (auto& o : extra) v.add(o);
+        auto const& in = b.inputs(); size_t i = 0;
+        for (size_t n = 0; n < b.path().size(); ++n) {
+            for (; i < in.size() && in[i].t <= v.p.t + 1e-9; ++i) {
+                if (in[i].down && i % 3 == 0) { ++tried; Sim w = v; size_t k = i + 2; w.crashes = 0;
+                    for (int q = 0; q < 480 && !w.crashes; ++q) { for (; k < in.size() && in[k].t <= w.p.t + 1e-9; ++k) w.press(in[k].down); w.step(dt); }
+                    needed += w.crashes > 0; }
+                v.press(in[i].down); }
+            v.step(dt); } }
+    std::set<int> kinds; for (auto& o : b.puts()) kinds.insert(o.id); for (auto& o : extra) kinds.insert(o.id);
+    std::printf("%-10s clicks that matter %3d%%  %2zu kinds | ", name, tried ? 100 * needed / tried : 0, kinds.size());
+    std::printf("%-6s taps %3zu orbs %3d wasted %d buildhits %d | objects %4zu + %4zu, %zu culled, drift %.2f\n", name, line.taps.size(), s.ringHits, s.wasted, buildHits, b.puts().size(), extra.size(), removed, drift);
 }
 
 int main() {
@@ -125,5 +165,10 @@ int main() {
     for (int m = 1; m <= 8; ++m) for (double d : {0., 1.}) { run(n[m], Mode(m), human, d); }
     for (int m : {1, 5, 7}) { run(n[m], Mode(m), every(.25, .04, 100), .5); run(n[m], Mode(m), every(2, .06, 40), .5); }
     run("auto", Mode::Auto, human, .5); run("auto fast", Mode::Auto, every(.5, .05, 150), .8);
+    run("ship holds", Mode::Ship, every(1.5, .28, 100), .5); run("wave holds", Mode::Wave, every(1, .21, 120), .5);
+    puts("-- random seeds"); for (uint32_t s = 2; s < 42; ++s) { std::mt19937 q(s); std::vector<Tap> v; double at = .8;
+        for (int i = 0; i < 120; ++i) { double d = q() % 6 == 0 ? .5 : .06; v.push_back({at, d}); at += d + .12 + (q() % 90) / 100.; }
+        run("mix", Mode(s % 9), v, (s % 5) / 4., false, s); }
+    std::printf("%d rebuilds\n", retries);
     std::puts(fails ? "FAILED" : "ALL PASSED"); return fails != 0;
 }
