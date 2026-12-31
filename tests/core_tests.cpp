@@ -129,7 +129,7 @@ static void run(char const* name, Mode m, std::vector<Tap> taps, double diff, bo
             v.step(dt); }
         left = v.crashes; if (!left) break; removed += cull(extra, v.hits);
     }
-    if (left && attempt < 2) { ++retries; return run(name, m, taps, diff, strict, seed, attempt + 1); }
+    if (left && attempt < 4) { ++retries; return run(name, m, taps, diff, strict, seed, attempt + 1); }
     if (!strict && (left || drift >= 2)) { ++snags; return; } // the mod reports these to the player
     CHECK(left == 0, "%s: still %d crash ticks", name, left);
     CHECK(drift < 2, "%s: replay drifts %.1f", name, drift);

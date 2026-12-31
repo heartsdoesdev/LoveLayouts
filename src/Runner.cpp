@@ -182,7 +182,7 @@ void Runner::ended() {
         });
         m_report.removed += removed;
         if (++m_pass < 3) return start(Phase::Check);
-    } else if ((!m_hits.empty() || m_report.match < 97) && !m_realTime && ++m_try < 3) {
+    } else if ((!m_hits.empty() || m_report.match < 97) && !m_realTime && ++m_try < 5) {
         // Something solid is in the way. Build a different version instead of leaving it broken.
         for (auto& o : m_objects) m_editor->removeObject(o.object, true);
         m_objects.clear();
