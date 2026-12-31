@@ -9,7 +9,7 @@
 class Runner {
 public:
     enum class Phase { Idle, Build, Check, Watch };
-    struct Report { size_t taps = 0, objects = 0, removed = 0; double match = 0; bool stopped = false; };
+    struct Report { size_t taps = 0, objects = 0, removed = 0; double match = 0, window = 0; bool stopped = false; };
     using Done = std::function<void(Report)>;
 
     static Runner& get() { static Runner r; return r; }
@@ -40,6 +40,8 @@ private:
     void ended();
     void finish(bool stopped);
     GameObject* create(love::Put const& put);
+    void place(std::vector<love::Put> pieces);
+    void measureHazards();
     void press(bool down);
     void banner(std::string const& text);
 
@@ -63,6 +65,7 @@ private:
     Done m_done;
     double m_zero = -1, m_lastTime = -1;
     size_t m_input = 0, m_sample = 0, m_good = 0, m_compared = 0;
+    size_t m_fixed = 0; // how many of the objects are what the run stands on; the rest may move
     int m_pass = 0, m_try = 0;
     bool m_realTime = false, m_injecting = false, m_ending = false, m_stopping = false, m_ignoreDamage = false;
     geode::Ref<cocos2d::CCLabelBMFont> m_banner = nullptr;

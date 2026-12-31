@@ -239,6 +239,7 @@ void LoveMenu::run() {
         LoveMenu::open(editor);
         if (r.stopped) return info("Stopped", r.objects ? "The test run was stopped early. The layout was kept, but it isn't fully checked." : "The build was stopped, so nothing was added.");
         std::string text = fmt::format("<cp>{}</c> taps became <cp>{}</c> objects.\nThe test run followed the plan <cp>{:.0f}%</c> of the way.", r.taps, r.objects, r.match);
+        if (r.window > 0) text += fmt::format("\nTypical click window: <cp>{:.0f} ms</c>.", r.window);
         if (r.removed) text += fmt::format("\n{} pieces that got in the way were removed.", r.removed);
         if (r.match < 97) text += "\n<cy>Part of it drifts off course. Generate again for a different version, or fix that spot by hand.</c>";
         info("Layout ready", text);

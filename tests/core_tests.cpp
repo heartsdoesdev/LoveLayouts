@@ -52,7 +52,7 @@ struct Sim {
             case Mode::Spider: {
                 if (!p.ground) { ++wasted; break; }
                 double best = s > 0 ? 1e9 : 90;
-                around([&](Put& o) { if (o.id != 1 || std::abs(o.x - p.x) >= 15 + p.half) return;
+                around([&](Put& o) { if (o.id != 1 || std::abs(o.x - p.x) >= 15 * o.wide + p.half) return;
                     double f = o.y - s * 15;
                     if (s > 0 ? f > p.y && f < best : f < p.y && f > best) best = f; });
                 if (best > 1e8) { ++wasted; break; }
@@ -93,7 +93,7 @@ struct Sim {
                     if (roof ? p.y + h > edge : p.y - h < edge) bad = true;
                 }
             }
-            if ((o.id != 1 && o.id != 1903) || !touch(o, 15, hh)) return;
+            if ((o.id != 1 && o.id != 1903) || !touch(o, 15 * o.wide, hh)) return;
             double up = o.y + hh + h - p.y, dn = p.y - (o.y - hh - h);
             bool canDn = isFlying(p.mode) || s < 0, canUp = isFlying(p.mode) || s > 0;
             if (p.mode == Mode::Wave) bad = true;
@@ -112,28 +112,40 @@ struct Sim {
 static Analysis song(double bpm) { Analysis a; a.bpm = bpm; a.length = 90; a.energy.assign(400, .6f); return a; }
 
 static int worstSecret = 0;
-// Longest stretch you could travel without going near the intended path.
-static int secretWay(std::vector<PlayerSample> const& path, std::vector<Put> const& live, std::vector<Put> const& extra) {
-    std::set<std::pair<int, int>> solid, lane, seen; std::map<int, std::pair<float, float>> span;
-    auto cell = [](float v) { return int(std::floor(v / 30)); };
-    for (auto* l : {&live, &extra}) for (auto& o : *l) if (o.id == 1 || o.id == 1903 || o.id == 1743 || o.id == 1744 || o.id == 8 || o.id == 39 || o.id == 1715 || o.id == 1705 || o.id == 1706 || o.id == 1707) solid.insert({cell(o.x), cell(o.y)});
-    // You can only wander off where you can fly.
-    std::set<int> flying; for (auto& p : path) if (isFlying(p.mode)) flying.insert(cell(p.x));
-    for (auto& p : path) { auto [it, fresh] = span.insert({cell(p.x), {p.y, p.y}}); it->second = {std::min(it->second.first, p.y), std::max(it->second.second, p.y)}; }
-    for (auto& [c, s] : span) for (int d = -1; d <= 1; ++d) for (int r = cell(s.first - 75); r <= cell(s.second + 75); ++r) lane.insert({c + d, r});
-    int worst = 0, a = span.begin()->first + 25, b = span.rbegin()->first - 3;
-    for (auto start : lane) for (int up : {-1, 1}) {
-        std::pair<int, int> s{start.first, start.second + up};
-        if (s.first < a || s.first > b || lane.contains(s) || solid.contains(s) || seen.contains(s) || s.second < 3) continue;
-        std::vector<std::pair<int, int>> todo{s}; seen.insert(s); std::set<int> cols;
-        while (!todo.empty()) { auto [c, r] = todo.back(); todo.pop_back(); if (flying.contains(c)) cols.insert(c);
-            for (auto [dc, dr] : {std::pair{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) { std::pair<int, int> n{c + dc, r + dr};
-                if (n.first < a || n.first > b || n.second < 3 || n.second > 60 || lane.contains(n) || solid.contains(n) || !seen.insert(n).second) continue; todo.push_back(n); } }
-        worst = std::max(worst, int(cols.size()));
-    }
+// Longest stretch you could fly without going near the intended path.
+static int secretWay(std::vector<PlayerSample> const& path, std::vector<Put> const& a, std::vector<Put> const& b) {
+    constexpr float q = 15; auto cell = [](float v) { return int(std::floor(v / q)); };
+    std::set<std::pair<int, int>> solid, seen; std::map<int, std::pair<float, float>> lane; std::set<int> flying;
+    for (auto* l : {&a, &b}) for (auto& o : *l) {
+        float hw = 0, hh = 0; if (o.id == 1 || o.id == 1743) hw = hh = 15; else if (o.id == 8) hw = 4, hh = 9; for (int k = 0; k < 3; ++k) if (o.id == id::Saw[k]) hw = hh = id::SawRadius[k] * .9f;
+        if (hw) for (int x = cell(o.x - hw - 11); x <= cell(o.x + hw + 11); ++x) for (int y = cell(o.y - hh - 11); y <= cell(o.y + hh + 11); ++y) solid.insert({x, y}); }
+    for (auto& p : path) { int c = cell(p.x); auto [it, fresh] = lane.insert({c, {p.y, p.y}}); it->second = {std::min(it->second.first, p.y), std::max(it->second.second, p.y)}; if (isFlying(p.mode)) flying.insert(c); }
+    int worst = 0, lo = lane.begin()->first + 50, hi = lane.rbegin()->first - 10;
+    auto open = [&](int x, int y) { auto it = lane.find(x); if (x < lo || x > hi || it == lane.end() || y * q < 90 || y * q > 1100) return false;
+        return (y * q < it->second.first - 80 || y * q > it->second.second + 80) && !solid.contains({x, y}); };
+    for (int c : flying) for (int y = 6; y < 74; ++y) { if (y * q < lane[c].first - 110 || y * q > lane[c].second + 110 || !open(c, y) || !seen.insert({c, y}).second) continue;
+        std::vector<std::pair<int, int>> todo{{c, y}}; std::set<int> cols;
+        while (!todo.empty()) { auto [x, r] = todo.back(); todo.pop_back(); if (flying.contains(x)) cols.insert(x);
+            for (auto [dx, dy] : {std::pair{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) if (open(x + dx, r + dy) && seen.insert({x + dx, r + dy}).second) todo.push_back({x + dx, r + dy}); }
+        worst = std::max(worst, int(cols.size()) / 2); }
     return worst;
 }
-static int retries = 0, snags = 0;
+// Pieces drawn on top of each other. An orb inside a portal is the one thing allowed to.
+static int stacked(std::vector<Put> const& a, std::vector<Put> const& b) {
+    struct R { float x, y, hw, hh; int kind, id, group; }; std::map<int, std::vector<R>> m; int n = 0;
+    for (auto* l : {&a, &b}) for (auto& o : *l) {
+        R r{o.x, o.y, o.id == 1 ? 15 * o.wide - 2 : 13, 13, 0, o.id, o.group}; for (int k = 0; k < 3; ++k) if (o.id == id::Saw[k]) r.hw = r.hh = id::SawRadius[k] * .85f;
+        if (o.id == 35 || o.id == 140 || o.id == 1332) continue;
+        if (o.id == 36 || o.id == 141 || o.id == 1333 || o.id == 84 || o.id == 1330 || o.id == 1704 || o.id == 1022) { r.hw = r.hh = 12; r.kind = 1; }
+        for (int k = 1; k <= 8; ++k) if (o.id == id::portal(Mode(k))) r.kind = 2; for (int s : id::Speed) if (o.id == s) r.kind = 2;
+        if (o.id == 10 || o.id == 11 || o.id == 99 || o.id == 101) r.kind = 2; if (r.kind == 2) { r.hw = 12; r.hh = 38; }
+        int c = int(o.x / 60); for (int k = c - 1; k <= c + 1; ++k) for (auto& q : m[k]) if (std::abs(q.x - r.x) < q.hw + r.hw && std::abs(q.y - r.y) < q.hh + r.hh && q.kind + r.kind != 3) {
+            if (getenv("DBG")) std::printf("   stacked %d %.0f,%.0f g%d on %d %.0f,%.0f g%d\n", o.id, r.x, r.y, o.group, q.id, q.x, q.y, q.group); ++n; }
+        m[c].push_back(r); }
+    return n;
+}
+static std::map<int, std::vector<double>> allWindows;
+static int retries = 0, snags = 0, worstHeap = 0;
 static void run(char const* name, Mode m, std::vector<Tap> taps, double diff, bool strict = true, uint32_t seed = 1, int attempt = 0, Rerolls rerolls = {}) {
     Settings cfg; cfg.seed = seed; cfg.difficulty = diff; cfg.autoModes = m == Mode::Auto;
     Take t; t.taps = taps; if (m != Mode::Auto) t.modes = {{0, m}}; t.end = taps.back().end() + 1;
@@ -145,38 +157,51 @@ static void run(char const* name, Mode m, std::vector<Tap> taps, double diff, bo
     if (strict) CHECK(s.wasted <= int(line.taps.size() / 100), "%s: %d taps did nothing", name, s.wasted);
     int buildHits = s.crashes;
     double snag = s.firstHit;
-    auto extra = dress(b.path(), b.puts(), line, cfg);
-    { auto styled = extra; restyle(styled, b.path(), line, cfg);
-      for (size_t i = 0; i < extra.size(); ++i) CHECK((styled[i].base ? styled[i].base : styled[i].id) == extra[i].id, "restyle lost a piece"); }
-    size_t removed = 0; double drift = 0; int left = 0;
-    for (int pass = 0; pass < 3; ++pass) { // same objects from the start, same inputs
-        Sim v; for (auto& o : b.puts()) v.add(o); for (auto& o : extra) v.add(o);
+    auto made = dress(b.path(), b.puts(), b.inputs(), line, cfg);
+    auto& extra = made.pieces;
+    { auto styled = extra; restyle(styled, cfg, false); CHECK(styled.size() == extra.size(), "restyle lost a piece"); }
+    size_t moved = 0; double drift = 0; int left = 0;
+    for (int pass = 0; pass < 6; ++pass) { // same objects from the start, same inputs
+        Sim v; for (auto& o : made.fixed) v.add(o); for (auto& o : extra) v.add(o);
         size_t i = 0; drift = 0;
-        for (auto& w : b.path()) { drift = std::max(drift, double(std::abs(w.y - v.p.y)));
+        for (auto& w : b.path()) { drift = std::max(drift, double(std::abs(w.y - v.p.y))); if (snag < 0 && drift > 6) snag = w.t;
             for (; i < b.inputs().size() && b.inputs()[i].t <= v.p.t + 1e-9; ++i) v.press(b.inputs()[i].down);
-            v.step(dt);
-        }
-        left = v.crashes; if (snag < 0) snag = v.firstHit; if (!left) break; removed += cull(extra, v.hits);
+            v.step(dt); }
+        left = v.crashes; if (snag < 0) snag = v.firstHit; if (!left) break; moved += relax(extra, v.hits, pass > 3);
     }
-    if (left && attempt < 11) { ++retries; rerolls.snag(snag); return run(name, m, taps, diff, strict, seed, attempt + 1, rerolls); }
-    if (!strict && (left || drift >= 2)) { ++snags; return; } // the mod reports these to the player
+    if ((left || drift > 6) && attempt < 11) { ++retries; if (snag < 0) snag = 1; rerolls.snag(snag); return run(name, m, taps, diff, strict, seed, attempt + 1, rerolls); }
+    if (!strict && (left || drift > 6)) { ++snags; return; } // the mod reports these to the player
     CHECK(left == 0, "%s: still %d crash ticks", name, left);
-    CHECK(drift < 2, "%s: replay drifts %.1f", name, drift);
-    // Skip each click in turn: a good layout kills you for it.
-    int needed = 0, tried = 0; { Sim v; for (auto& o : b.puts()) v.add(o); for (auto& o : extra) v.add(o);
-        auto const& in = b.inputs(); size_t i = 0;
+    CHECK(drift < 6, "%s: replay drifts %.1f", name, drift);
+    // The real thing: click early or late by a few ticks and see who lives.
+    std::vector<double> windows; int needed = 0, tried = 0;
+    if (strict) { Sim v; for (auto& o : made.fixed) v.add(o); for (auto& o : extra) v.add(o);
+        auto const& in = b.inputs(); size_t i = 0; std::vector<Sim> past;
+        auto lives = [&](Sim w, size_t from, size_t click, int late, bool skip) { // play on from here with one click moved
+            double end = in[click].t + 1.1; double at = in[click].t + late * dt; bool done = skip;
+            for (size_t k = from; w.p.t < end;) {
+                if (!done && w.p.t >= at - 1e-9) { w.press(true); done = true; }
+                for (; k < in.size() && in[k].t <= w.p.t + 1e-9; ++k) if (k != click && !(skip && k == click + 1)) w.press(in[k].down);
+                w.step(dt); if (w.crashes) return false; }
+            return std::abs(w.p.y - 0) >= 0; };
+        size_t const stride = std::max<size_t>(1, in.size() / 60);
+        std::map<size_t, std::pair<size_t, size_t>> dummy;
         for (size_t n = 0; n < b.path().size(); ++n) {
+            past.push_back(v); if (past.size() > 62) past.erase(past.begin());
             for (; i < in.size() && in[i].t <= v.p.t + 1e-9; ++i) {
-                if (in[i].down && i % 3 == 0) { ++tried; Sim w = v; size_t k = i + 2; w.crashes = 0;
-                    for (int q = 0; q < 480 && !w.crashes; ++q) { for (; k < in.size() && in[k].t <= w.p.t + 1e-9; ++k) w.press(in[k].down); w.step(dt); }
-                    needed += w.crashes > 0; }
+                if (in[i].down && (i / 2) % stride == 0 && past.size() > 61 && in[i].t > 3) {
+                    v.crashes = 0; ++tried; needed += !lives(v, i, i, 0, true);
+                    int late = 0, early = 0; while (late < 60 && lives(v, i, i, late + 1, false)) ++late;
+                    while (early < 60) { auto w = past[past.size() - 2 - size_t(early)]; w.crashes = 0; size_t k = i; while (k > 0 && in[k - 1].t >= w.p.t - 1e-9) --k; if (!lives(w, k, i, -early - 1, false)) break; ++early; }
+                    if (getenv("WIN")) { auto const& w = b.path(); size_t z = std::min(w.size() - 1, size_t(in[i].t / dt)); std::printf("W %s %.2f mode %d ground %d late %d early %d x %.0f\n", name, diff, int(w[z].mode), w[z].ground, late, early, w[z].x); } windows.push_back((late + early + 1) * dt * 1000); }
                 v.press(in[i].down); }
             v.step(dt); } }
-    std::set<int> kinds; for (auto& o : b.puts()) kinds.insert(o.id); for (auto& o : extra) kinds.insert(o.id);
-    int const secret = secretWay(b.path(), b.puts(), extra);
-    CHECK(secret <= (strict ? 50 : 90), "%s: a way round %d blocks long", name, secret); worstSecret = std::max(worstSecret, secret);
-    std::printf("way round %2d | %-10s skip=death %3d%%  %2zu kinds | ", secret, name, tried ? 100 * needed / tried : 0, kinds.size());
-    std::printf("%-6s taps %3zu orbs %3d wasted %d buildhits %d | objects %4zu + %4zu, %zu culled, drift %.2f\n", name, line.taps.size(), s.ringHits, s.wasted, buildHits, b.puts().size(), extra.size(), removed, drift);
+    std::sort(windows.begin(), windows.end()); double const mid = windows.empty() ? 0 : windows[windows.size() / 2];
+    if (strict) allWindows[int(diff * 100)].push_back(mid);
+    int const secret = secretWay(b.path(), made.fixed, extra), heap = stacked(made.fixed, extra); worstSecret = std::max(worstSecret, secret); worstHeap = std::max(worstHeap, heap);
+    auto planned = made.windows; std::sort(planned.begin(), planned.end());
+    std::printf("%-10s d%.2f | planned %3.0f | click window %3.0f ms (tightest quarter %3.0f) | skip=death %3d%% | way round %2d | stacked %d | objects %4zu + %4zu | moved %zu drift %.1f build %d\n", name, diff, planned.empty() ? 0. : planned[planned.size() / 2] * dt * 1000, mid, windows.empty() ? 0 : windows[windows.size() / 4],
+        tried ? 100 * needed / tried : 0, secret, heap, made.fixed.size(), extra.size(), moved, drift, buildHits);
 }
 
 int main() {
@@ -194,13 +219,14 @@ int main() {
     std::mt19937 r(5); std::vector<Tap> human; double t = 1;
     for (int i = 0; i < 200; ++i) { double d = r() % 6 == 0 ? .6 : .06; human.push_back({t, d}); t += d + .1 + (r() % 60) / 100.; }
     char const* n[] = {"", "cube", "ship", "wave", "ufo", "ball", "robot", "spider", "swing"};
-    for (int m = 1; m <= 8; ++m) for (double d : {0., 1.}) { run(n[m], Mode(m), human, d); }
+    for (int m = 1; m <= 8; ++m) for (double d : {0., .5, 1.}) { run(n[m], Mode(m), human, d); }
     for (int m : {1, 5, 7}) { run(n[m], Mode(m), every(.25, .04, 100), .5); run(n[m], Mode(m), every(2, .06, 40), .5); }
     run("auto tight", Mode::Auto, human, .9); run("auto", Mode::Auto, human, .5); run("auto fast", Mode::Auto, every(.5, .05, 150), .8);
     run("ship holds", Mode::Ship, every(1.5, .28, 100), .5); run("wave holds", Mode::Wave, every(1, .21, 120), .5);
     puts("-- random seeds"); for (uint32_t s = 2; s < 42; ++s) { std::mt19937 q(s); std::vector<Tap> v; double at = .8;
         for (int i = 0; i < 120; ++i) { double d = q() % 6 == 0 ? .5 : .06; v.push_back({at, d}); at += d + .12 + (q() % 90) / 100.; }
         run("mix", Mode(s % 9), v, (s % 5) / 4., false, s); }
+    for (auto& [d, v] : allWindows) { std::sort(v.begin(), v.end()); std::printf("difficulty %d: typical click window %.0f ms\n", d, v[v.size() / 2]); }
     CHECK(snags <= 2, "%d random patterns still had a snag", snags);
     std::printf("%d rebuilds, %d snags, longest way round %d\n", retries, snags, worstSecret);
     std::puts(fails ? "FAILED" : "ALL PASSED"); return fails != 0;

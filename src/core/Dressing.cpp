@@ -2,635 +2,690 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
-#include <optional>
 #include <set>
 
-// How a layout is put together here:
-//   rails       straight rows of spikes that mark where the level ends, above and below
-//   decks       whatever the player lands on, finished off as a proper platform
-//   structures  whole shapes standing on a rail, one at each point where the path turns
-//   walls       sloped corridors for the wave and the ship
-// Every shape is sketched completely first. It goes in whole, with space around it, or not at all.
+// The rules this follows:
+//   Every click gets a gate: islands placed so that clicking too early or too late runs into them.
+//   How much "too" is comes straight from the difficulty. Nothing is on the grid, because the grid
+//   is thirty units wide and a tight click is worth about three.
+//   All islands come from one small vocabulary picked for the whole level, so it looks like one person made it.
+//   Nothing overlaps anything else.
+//   Only the wave gets slopes, because only the wave travels along them.
 namespace love {
 namespace {
-constexpr int kGroundRow = int(kGround / kCell);
-
-struct Shape { float hw, hh, dy; }; // half size, and how far it sits from its cell's centre
-Shape shapeOf(int id) {
-    switch (id) {
-        case id::Spike: return {5, 9, 0};
-        case id::SmallSpike: return {5, 6, -8};
-        case id::Pit: return {13, 8, -7};
-        default: return {15, 15, 0};
-    }
+struct Box { float x, y, hw, hh; };
+bool touch(Box const& a, Box const& b, float gap) {
+    return std::abs(a.x - b.x) < a.hw + b.hw + gap && std::abs(a.y - b.y) < a.hh + b.hh + gap;
 }
-float half(PlayerSample const& p) { return p.mode == Mode::Wave ? p.half / 3 : p.half; }
+float boxOf(PlayerSample const& p) { return p.box > 0 ? p.box : p.mode == Mode::Wave ? p.half / 3 : p.half; }
+float tickLength(PlayerSample const& a, PlayerSample const& b) { return std::max(0.5f, b.x - a.x); }
+
+// One object inside a structure, relative to its origin.
+struct Part { int id; float dx, dy; float rot = 0; int edges = 0; bool flip = false; float wide = 1; };
+using Shape = std::vector<Part>;
 
 class Dresser {
 public:
-    Dresser(std::vector<PlayerSample> const& path, std::vector<Put> const& live, Timeline const& line, Settings const& cfg)
-        : m_seed(cfg.seed), m_d(std::clamp(cfg.difficulty, 0.0, 1.0)) {
-        float before = path.empty() ? 0 : path.front().y;
-        for (auto const& p : path) {
+    Dresser(std::vector<PlayerSample> const& path, std::vector<Put> const& live, std::vector<InputEvent> const& inputs,
+        Timeline const& line, Settings const& cfg)
+        : m_path(path), m_inputs(inputs), m_line(line), m_cfg(cfg), m_d(float(std::clamp(cfg.difficulty, 0.0, 1.0))) {
+        // Clearances fall off exponentially: 48 units when roomy, 11 in the middle, 2.5 when tight.
+        m_margin = 48.f * std::pow(2.5f / 48.f, m_d);
+        m_target = int(std::lround(44 * std::pow(3 / 44.0, m_d)));
+        m_space = 70.f + (20.f - 70.f) * m_d;
+        m_look = int(cfg.seed % 4);
+        for (size_t i = 0; i < path.size(); ++i) {
+            m_at[col(path[i].x)].push_back(path[i]);
             // A spider teleport crosses everything in between: keep that clear as well.
-            for (float d = p.y - before, k = 15; std::abs(d) > 45 && k < std::abs(d); k += 15) {
-                auto mid = p;
+            if (i) for (float d = path[i].y - path[i - 1].y, k = 12; std::abs(d) > 45 && k < std::abs(d); k += 12) {
+                auto mid = path[i];
                 mid.y -= d > 0 ? k : -k;
-                m_path[col(p.x)].push_back(mid);
+                m_at[col(path[i].x)].push_back(mid);
             }
-            before = p.y;
-            m_path[col(p.x)].push_back(p);
-            auto& c = m_cols[col(p.x)];
-            c.lo = std::min(c.lo, p.y - half(p));
-            c.hi = std::max(c.hi, p.y + half(p));
-            (isFlying(p.mode) ? c.fly : c.surf) = true;
-            c.flipped |= p.flipped;
-            c.upright |= !p.flipped;
-            c.mode = p.mode;
-            c.phrase = int(std::floor((p.t - line.origin) / (line.beat * 8)));
+        }
+        for (auto const& [c, all] : m_at) {
+            auto& e = m_edge[c];
+            for (auto const& p : all) { e.first = std::min(e.first, p.y - boxOf(p)); e.second = std::max(e.second, p.y + boxOf(p)); }
         }
         for (auto const& l : live) {
-            if (l.id == id::Block) m_blocks.insert({col(l.x), col(l.y)});
-            else if (l.id == id::Slab) m_slabs.insert({col(l.x), col(l.y)});
-            else m_reserved.push_back(l);
+            if (l.id == id::Block) m_cells.insert({col(l.x), col(l.y)});
+            else m_out.fixed.push_back(l);
         }
-        m_used = m_blocks;
-        m_used.insert(m_slabs.begin(), m_slabs.end());
     }
 
-    std::vector<Put> run() {
-        if (m_cols.empty()) return {};
+    Dressed run() {
+        if (m_path.size() < 10) return std::move(m_out);
+        centrePortals();
+        for (auto const& o : m_out.fixed) reserve(o);
+        platforms();
+        lift();
+        heights();
+        gates();
+        pillars();
         rails();
-        decks();
-        deckSpikes();
-        walls();
-        structures();
-        railSpikes();
+        scenery();
+        measure();
         return std::move(m_out);
     }
 
 private:
-    struct Col {
-        float lo = 1e9f, hi = -1e9f;
-        bool fly = false, surf = false, flipped = false, upright = false;
-        Mode mode = Mode::Cube;
-        int phrase = 0;
-    };
-    using Cell = std::pair<int, int>;
-    struct Span { int a, b; };
+    struct Edge { float first = 1e9f, second = -1e9f; }; // lowest and highest the player gets in a column
+    struct Deck { bool above; float y, left, right; int from, to; bool runOff; std::vector<std::pair<int, int>> jumps; bool real = false; };
+    struct Event { int at; float speed, vy; int limit; bool flying; float bend = 0; };
 
     static int col(float x) { return int(std::floor(x / kCell)); }
-    float mix(double easy, double hard) const { return float(easy + (hard - easy) * m_d); }
-    // The idea in force at this column. Same salt, same phrase letter: same answer.
-    int idea(int c, int salt, int n) const {
-        auto k = at(c);
-        return k ? phraseChoice(m_seed, k->phrase, salt + 100 * int(k->mode), n) : 0;
-    }
-    Col const* at(int c) const { auto it = m_cols.find(c); return it == m_cols.end() ? nullptr : &it->second; }
-    bool flies(int c) const { auto k = at(c); return k && k->fly; }
-
-    // ---- does it fit? ----
-    bool clear(float x, float y, float hw, float hh, float mx, float my) const {
-        for (int c = col(x - hw - mx - 16); c <= col(x + hw + mx + 16); ++c) {
-            auto it = m_path.find(c);
-            if (it == m_path.end()) continue;
-            for (auto const& p : it->second)
-                if (std::abs(p.x - x) < hw + half(p) + mx && std::abs(p.y - y) < hh + half(p) + my) return false;
-        }
-        return true;
-    }
-    bool reserved(float x, float y, float hw, float hh) const {
-        for (auto const& o : m_reserved) {
-            bool orb = o.id == id::OrbYellow || o.id == id::OrbPink || o.id == id::OrbRed || o.id == id::OrbBlue
-                || o.id == id::OrbBlack || o.id == id::OrbDash || o.id == id::OrbGreen;
-            bool pad = o.id == id::PadYellow || o.id == id::PadPink || o.id == id::PadRed;
-            if (std::abs(o.x - x) < hw + 17 && std::abs(o.y - y) < hh + (orb ? 17 : pad ? 14 : 44)) return true;
-        }
-        return false;
-    }
-    // Is the player clear of a sloped edge going from y0 to y1 between two x positions?
-    bool slopeClear(float x0, float x1, float y0, float y1, bool roof, float m) const {
-        for (int k = col(x0) - 1; k <= col(x1) + 1; ++k) if (auto it = m_path.find(k); it != m_path.end())
-            for (auto const& p : it->second) {
-                float const r = half(p);
-                if (p.x + r < x0 || p.x - r > x1) continue;
-                for (float at : {std::clamp(p.x - r, x0, x1), std::clamp(p.x + r, x0, x1)}) {
-                    float const edge = y0 + (y1 - y0) * (at - x0) / (x1 - x0);
-                    if (roof ? p.y + r + m > edge : p.y - r - m < edge) return false;
-                }
-            }
-        return true;
-    }
-    bool hazardFits(int id, int c, int r, float mx, float my, bool down) const {
-        if (m_used.contains({c, r}) || r < kGroundRow) return false;
-        auto s = shapeOf(id);
-        float const x = c * kCell + 15, y = r * kCell + 15 + (down ? -s.dy : s.dy);
-        return clear(x, y, s.hw, s.hh, mx, my) && !reserved(x, y, s.hw, s.hh);
-    }
-    bool hazard(int id, int c, int r, bool down) {
-        if (!hazardFits(id, c, r, mix(10, 3), mix(10, 3), down)) return false;
-        m_used.insert({c, r});
-        m_out.push_back({id, c * kCell + 15, r * kCell + 15, down ? 180.f : 0.f, false, true});
-        return true;
+    int idea(double t, int salt, int n) const {
+        return phraseChoice(m_cfg.seed, int(std::floor((t - m_line.origin) / (m_line.beat * 8))), salt, n);
     }
 
-    // ---- sketches ----
-    struct Ramp { int c, r, wide; bool roof, falls, back = false; }; // falls: the edge drops from left to right. back: faces away from the player
-    struct Sketch {
-        std::set<Cell> blocks;
-        std::vector<Ramp> ramps;
-        std::optional<Put> saw;
-        void fill(int a, int b, int r0, int r1) {
-            for (int r = std::min(r0, r1); r <= std::max(r0, r1); ++r) for (int c = a; c <= b; ++c) blocks.insert({c, r});
-        }
-    };
-    // Portals may overlap a platform, so finishing decks can ignore what is reserved.
-    bool commit(Sketch const& s, float m, bool overlap = false) {
-        for (auto [c, r] : s.blocks) {
-            if (r < kGroundRow || m_blocks.contains({c, r})) continue; // below the level, or joins on to something
-            float const x = c * kCell + 15, y = r * kCell + 15;
-            if (m_used.contains({c, r}) || !clear(x, y, 15, 15, std::min(m, 8.f), m) || (!overlap && reserved(x, y, 15, 15))) return false;
-        }
-        for (auto const& p : s.ramps) {
-            float const x0 = p.c * kCell, x1 = x0 + p.wide * kCell, y = p.r * kCell;
-            if (p.r < kGroundRow || (!overlap && reserved((x0 + x1) / 2, y + 15, (x1 - x0) / 2, 15))) return false;
-            for (int k = 0; k < p.wide; ++k) if (m_used.contains({p.c + k, p.r})) return false;
-            if (p.back) {
-                if (!clear((x0 + x1) / 2, y + 15, (x1 - x0) / 2, 15, 0, 1)) return false;
-            } else if (!slopeClear(x0, x1, p.falls ? y + kCell : y, p.falls ? y : y + kCell, p.roof, m * 0.7f)) return false;
-        }
-        if (s.saw) {
-            float const r = id::SawRadius[2];
-            if (s.saw->y - r < kGround || !clear(s.saw->x, s.saw->y, r, r, 2, m * 0.6f) || reserved(s.saw->x, s.saw->y, r, r)) return false;
-        }
-        for (auto [c, r] : s.blocks) if (r >= kGroundRow && m_blocks.insert({c, r}).second) {
-            m_used.insert({c, r});
-            m_out.push_back({id::Block, c * kCell + 15, r * kCell + 15});
-        }
-        for (auto const& p : s.ramps) {
-            for (int k = 0; k < p.wide; ++k) m_used.insert({p.c + k, p.r});
-            m_out.push_back({p.wide == 2 ? id::WideSlope : id::Slope, (p.c + p.wide * .5f) * kCell, p.r * kCell + 15, p.roof ? 180.f : 0.f, p.falls});
-        }
-        if (s.saw) m_out.push_back(*s.saw);
+    // ---- what is where ----
+    void occupy(Box const& b) {
+        for (int c = col(b.x - b.hw) / 4 - 1; c <= col(b.x + b.hw) / 4 + 1; ++c) m_taken[c].push_back(b);
+    }
+    bool vacant(Box const& b, float gap) const {
+        auto it = m_taken.find(col(b.x) / 4);
+        if (it == m_taken.end()) return true;
+        return std::none_of(it->second.begin(), it->second.end(), [&](Box const& o) { return touch(b, o, gap); });
+    }
+    void reserve(Put const& o) {
+        bool const orb = o.id == id::OrbYellow || o.id == id::OrbPink || o.id == id::OrbRed || o.id == id::OrbBlue
+            || o.id == id::OrbBlack || o.id == id::OrbDash || o.id == id::OrbGreen;
+        bool const pad = o.id == id::PadYellow || o.id == id::PadPink || o.id == id::PadRed;
+        if (orb) occupy({o.x, o.y, 18, 18});
+        else if (pad) occupy({o.x, o.y + (o.rot == 180 ? 12.f : -12.f), 14, 2});
+        else occupy({o.x, o.y, 18 + 26 * std::abs(std::sin(o.rot * 0.01745f)), 44});
+    }
+    // What the eye sees, for keeping pieces apart.
+    static Box looks(Part const& p, float ox, float oy) {
+        for (int i = 0; i < 3; ++i) if (p.id == id::Saw[i]) return {ox + p.dx, oy + p.dy, id::SawRadius[i], id::SawRadius[i]};
+        return {ox + p.dx, oy + p.dy, 15 * p.wide - .2f, 14.8f};
+    }
+    // What hurts.
+    Box hurts(Part const& p, float ox, float oy) const {
+        if (p.id == id::Spike) return {ox + p.dx, oy + p.dy, m_cfg.hit.spikeW, m_cfg.hit.spikeH};
+        for (int i = 0; i < 3; ++i) if (p.id == id::Saw[i]) return {ox + p.dx, oy + p.dy, m_cfg.hit.saw[i], m_cfg.hit.saw[i]};
+        return {ox + p.dx, oy + p.dy, 15 * p.wide, 15};
+    }
+    // Height of a slope's surface where a box between x0 and x1 would first meet it.
+    static float slopeEdge(Part const& p, float ox, float oy, float x0, float x1) {
+        bool const roof = p.rot == 180;
+        float const l = ox + p.dx - 15, r = l + 30;
+        auto y = [&](float x) { return oy + p.dy + (std::clamp(x, l, r) - l - 15) * (p.flip ? -1.f : 1.f); };
+        return roof ? std::min(y(x0), y(x1)) : std::max(y(x0), y(x1));
+    }
+    bool hits(Part const& p, float ox, float oy, float x, float y, float half) const {
+        auto const b = hurts(p, ox, oy);
+        if (std::abs(b.x - x) >= b.hw + half || std::abs(b.y - y) >= b.hh + half) return false;
+        if (p.id != id::Slope) return true;
+        float const edge = slopeEdge(p, ox, oy, x - half, x + half);
+        return p.rot == 180 ? y + half > edge : y - half < edge;
+    }
+    enum Contact { Miss, Safe, Death };
+    struct Ghost { float x, y, half, lastX, lastY; Mode mode; bool flipped; };
+    // Touching a block is only fatal head on. Landing on it is fine, and so is sliding along it in a ship.
+    Contact contact(Part const& p, float ox, float oy, Ghost const& g) const {
+        if (!hits(p, ox, oy, g.x, g.y, g.half)) return Miss;
+        if (p.id != id::Block || g.mode == Mode::Wave) return Death;
+        auto const b = hurts(p, ox, oy);
+        float const deep = b.hh + g.half - std::abs(b.y - g.y);
+        bool const below = g.y > b.y; // the block is under the player
+        bool const feet = isFlying(g.mode) || below != g.flipped;
+        if (deep < 10) return feet ? Safe : deep < 5 ? Miss : Death;
+        bool const fromSide = std::abs(g.lastX - b.x) >= b.hw + g.half;
+        return fromSide || !feet ? Death : Safe;
+    }
+    bool clear(Part const& p, float ox, float oy, float m) const {
+        auto const b = hurts(p, ox, oy);
+        for (int c = col(b.x - b.hw - m - 16); c <= col(b.x + b.hw + m + 16); ++c)
+            if (auto it = m_at.find(c); it != m_at.end())
+                for (auto const& s : it->second) if (hits(p, ox, oy, s.x, s.y, boxOf(s) + m)) return false;
         return true;
     }
 
-    // ---- rails ----
-    // One level for as long as possible: a phrase at a time, or half of one if it climbs a lot.
-    void rails() {
-        float const room = mix(5, 3.4) * kCell;
-        std::vector<int> all;
-        for (auto const& [c, k] : m_cols) all.push_back(c);
-        auto level = [&](size_t i, size_t j) {
-            float lo = 1e9f, hi = -1e9f;
-            for (size_t n = i; n <= j; ++n) { lo = std::min(lo, m_cols[all[n]].lo); hi = std::max(hi, m_cols[all[n]].hi); }
-            int const f = std::max(kGroundRow, int(std::floor((lo - room) / kCell)) - 1), g = int(std::ceil((hi + room) / kCell));
-            for (size_t n = i; n <= j; ++n) { m_floor[all[n]] = f; m_roof[all[n]] = g; }
-        };
-        for (size_t i = 0; i < all.size();) {
-            size_t j = i;
-            while (j + 1 < all.size() && m_cols[all[j + 1]].phrase == m_cols[all[i]].phrase) ++j;
-            float lo = 1e9f, hi = -1e9f;
-            for (size_t n = i; n <= j; ++n) { lo = std::min(lo, m_cols[all[n]].lo); hi = std::max(hi, m_cols[all[n]].hi); }
-            if (hi - lo > kCell * 8 && j - i > 16) { level(i, (i + j) / 2); level((i + j) / 2 + 1, j); }
-            else level(i, j);
-            i = j + 1;
-        }
-    }
-    int rail(int c, bool below) const {
-        auto const& h = below ? m_floor : m_roof;
-        auto it = h.find(c);
-        return it == h.end() ? -1 : it->second;
-    }
-    void railSpikes() {
-        int const start = m_cols.begin()->first;
-        for (bool below : {true, false}) {
-            int before = -1;
-            for (auto const& [c, k] : m_cols) {
-                int const r = rail(c, below);
-                if (before >= 0 && before != r) { // a clean step from one level to the next
-                    bool const outer = below ? r > before : r < before; // the wall belongs to whichever side sticks in
-                    int const at = outer ? c : c - 1;
-                    for (int q = std::min(before, r); q <= std::max(before, r); ++q) if (!m_used.contains({at, q})) {
-                        Sketch step;
-                        step.fill(at, at, q, q);
-                        commit(step, 3, true);
-                    }
-                }
-                before = r;
+    // ---- the vocabulary ----
+    // Fills in which sides of each block face outwards, which is all a hollow outline draws.
+    static Shape outline(Shape s) {
+        for (auto& p : s) if (p.id == id::Block) {
+            p.edges = 15;
+            for (auto const& q : s) if (q.id == id::Block || q.id == id::Slope) {
+                float const x = q.dx - p.dx, y = q.dy - p.dy;
+                if (std::abs(x) < 1 && std::abs(y - 30) < 1) p.edges &= ~1;
+                if (std::abs(y) < 1 && std::abs(x - 15 * (p.wide + q.wide)) < 1) p.edges &= ~2;
+                if (std::abs(x) < 1 && std::abs(y + 30) < 1) p.edges &= ~4;
+                if (std::abs(y) < 1 && std::abs(x + 15 * (p.wide + q.wide)) < 1) p.edges &= ~8;
             }
-            for (auto const& [c, k] : m_cols) {
-                int const r = rail(c, below);
-                if (!below && c < start + 12) continue; // the run-up at the very start
-                hazard(idea(c, 8, 2) ? id::Spike : id::Pit, c, r, !below);
-            }
-        }
-    }
-
-    // ---- decks ----
-    struct Deck { int r, a, b; bool above; }; // above: the player is on its underside
-    void decks() {
-        std::vector<Cell> cells;
-        for (auto [c, r] : m_blocks) cells.push_back({r, c});
-        std::sort(cells.begin(), cells.end());
-        for (auto [r, c] : cells) {
-            auto k = at(c);
-            bool const above = k && (k->lo + k->hi) / 2 < r * kCell + 15;
-            if (!m_decks.empty() && m_decks.back().r == r && m_decks.back().above == above && c - m_decks.back().b <= 4) {
-                // Two platforms a step apart at the same height are really one.
-                Sketch join;
-                join.fill(m_decks.back().b, c, r, r);
-                if (c - m_decks.back().b == 1 || commit(join, 1, true)) { m_decks.back().b = c; continue; }
-            }
-            m_decks.push_back({r, c, c, above});
-        }
-        std::sort(m_decks.begin(), m_decks.end(), [](Deck const& x, Deck const& y) { return x.a < y.a; });
-        for (auto& d : m_decks) // nothing narrower than four blocks
-            for (int tries = 0; d.b - d.a < 3 && tries < 6; ++tries) {
-                int const c = tries % 2 ? d.a - 1 : d.b + 1;
-                Sketch more;
-                more.fill(c, c, d.r, d.r);
-                if (commit(more, 1, true)) (tries % 2 ? d.a : d.b) = c;
-            }
-        int lastStem[2] = {-100, -100};
-        for (auto const& d : m_decks) {
-            int const out = d.above ? 1 : -1, end = rail((d.a + d.b) / 2, !d.above), w = d.b - d.a + 1, r = d.r + out;
-            m_taken[d.above].push_back({d.a, d.b});
-            if (end < 0 || (d.above ? r > end : r < end)) continue;
-            int style = idea((d.a + d.b) / 2, 2, 4), tall = std::abs(end - r) + 1;
-            if (flies((d.a + d.b) / 2) && style == 0) style = 1;
-            if (style == 2 && tall > 6) style = 1;
-            for (int c = d.a; c <= d.b && style == 0; c += 3) if (flies(c)) style = 1;
-            if (style == 2) { // solid all the way
-                Sketch s;
-                s.fill(d.a, d.b, r, end);
-                if (commit(s, 3, true)) { lastStem[d.above] = d.b; continue; }
-            }
-            // One stem, or one every dozen blocks under something long.
-            int const parts = std::max(1, (w + 6) / 14);
-            for (int i = 0; i < parts; ++i) {
-                int const a = d.a + w * i / parts, b = d.a + w * (i + 1) / parts - 1, wide = b - a + 1;
-                int const stem = wide >= 8 ? 4 : wide >= 6 ? 3 : 2;
-                bool done = false;
-                if (style) for (int shift : {0, 1, -1, 2, -2, 3, -3}) {
-                    int const l = a + (wide - stem) / 2 + shift, e = l + stem - 1, foot = rail(l, !d.above);
-                    if (l < a || e > b || foot < 0 || rail(e, !d.above) != foot || l - lastStem[d.above] < 4) continue;
-                    Sketch s;
-                    s.fill(l, e, r, foot);
-                    if (l - a >= 2 && b - e >= 2) { // brackets under the edge, on both sides or neither
-                        s.ramps.push_back({l - 2, r, 2, !d.above, !d.above, true});
-                        s.ramps.push_back({e + 1, r, 2, !d.above, d.above, true});
-                    }
-                    if (!commit(s, 3, true)) continue;
-                    lastStem[d.above] = e;
-                    done = true;
-                    break;
-                }
-                if (done || parts > 1 || w < 6) continue;
-                Sketch s; // floating, tapered underneath
-                s.fill(d.a + 2, d.b - 2, r, r);
-                s.ramps.push_back({d.a, r, 2, !d.above, !d.above, true});
-                s.ramps.push_back({d.b - 1, r, 2, !d.above, d.above, true});
-                commit(s, 3, true);
-            }
-        }
-    }
-
-    // One, two or three spikes in the middle of each jump over a deck.
-    void deckSpikes() {
-        int const most = m_d < .34 ? 1 : m_d < .67 ? 2 : 3;
-        for (auto const& d : m_decks) {
-            int const r = d.r + (d.above ? -1 : 1);
-            for (int c = d.a; c <= d.b; ++c) {
-                int e = c;
-                while (e <= d.b && hazardFits(id::Spike, e, r, mix(12, 4), mix(12, 4), d.above)) ++e;
-                int const n = e - c;
-                if (!n) continue;
-                int const use = std::min(n, most), first = c + (n - use) / 2;
-                for (int k = 0; k < use; ++k) hazard(id::Spike, first + k, r, d.above);
-                c = e;
-            }
-        }
-    }
-
-    // ---- structures ----
-    struct Turn { int c; bool peak; };
-    std::vector<Turn> turns(int a, int b) const { // where the path changes direction
-        std::vector<Turn> out;
-        for (int c = a; c <= b; ++c) {
-            auto k = at(c);
-            if (!k) continue;
-            bool top = true, bottom = true;
-            for (int d = -3; d <= 3; ++d) if (auto n = at(c + d)) {
-                top &= n->hi <= k->hi + .01f;
-                bottom &= n->lo >= k->lo - .01f;
-            }
-            if (top == bottom || (!out.empty() && c - out.back().c < 4 && out.back().peak == top)) continue;
-            out.push_back({c, top});
-        }
-        return out;
-    }
-    bool free(int a, int b, bool above, int space) const {
-        for (auto const& t : m_taken[above]) if (a - space <= t.b && b + space >= t.a) return false;
-        return true;
-    }
-    static constexpr int kWidths[6] = {7, 4, 4, 5, 6, 4};
-
-    // A whole structure with its tip at row t, standing on the rail. l is its left column.
-    Sketch draw(int kind, int l, int t, int end, bool above) const {
-        int const out = above ? 1 : -1, w = kWidths[kind], tall = std::abs(end - t) + 1;
-        Sketch s;
-        auto row = [&](int i) { return t + out * i; };
-        auto rows = [&](int a, int b, int i, int j) { if (i < tall) s.fill(a, b, row(i), row(std::min(j, tall - 1))); };
-        auto ramp = [&](int c, int i, int wide, bool left) { s.ramps.push_back({c, row(i), wide, above, above == left}); };
-        switch (kind) {
-            case 0: // anvil: long shoulders on a thick stem
-                rows(l + 2, l + 4, 0, 0);
-                ramp(l, 0, 2, true);
-                ramp(l + 5, 0, 2, false);
-                rows(l, l + 6, 1, 1);
-                rows(l + 2, l + 4, 2, 99);
-                break;
-            case 1: // hammer
-                rows(l, l + 3, 0, 1);
-                rows(l + 1, l + 2, 2, 99);
-                break;
-            case 2: // tower with cut corners
-                rows(l + 1, l + 2, 0, 0);
-                ramp(l, 0, 1, true);
-                ramp(l + 3, 0, 1, false);
-                rows(l, l + 3, 1, 99);
-                break;
-            case 3: // two steps
-                rows(l, l + 1, 0, 1);
-                rows(l, l + 4, 2, 99);
-                break;
-            case 4: // arch
-                rows(l, l + 5, 0, 1);
-                rows(l, l + 1, 2, 99);
-                rows(l + 4, l + 5, 2, 99);
-                break;
-            default: // a saw set into the top of a tower
-                rows(l, l + 3, 0, 99);
-                s.saw = Put{id::Saw[2], (l + w * .5f) * kCell, (above ? t : t + 1) * kCell};
         }
         return s;
     }
-    // Finds the place nearest to column c where the whole thing fits. Never squeezes in a piece of one.
-    bool stand(int c, bool above, int kind, int space) {
-        int const w = kWidths[kind];
-        float const m = mix(54, 18);
-        for (int shift : {0, 1, -1, 2, -2, 3, -3}) {
-            int const l = c + shift - w / 2, e = l + w - 1;
-            if (!free(l, e, above, space)) continue;
-            float lo = 1e9f, hi = -1e9f;
-            for (int k = l; k <= e; ++k) if (auto q = at(k)) { lo = std::min(lo, q->lo); hi = std::max(hi, q->hi); }
-            int const end = rail(c + shift, !above);
-            if (lo > 1e8f || end < 0 || rail(l, !above) != end || rail(e, !above) != end) continue;
-            float const reach = m + (kind == 5 ? id::SawRadius[2] : 0);
-            int const t = above ? int(std::ceil((hi + reach) / kCell)) : int(std::floor((lo - reach) / kCell)) - 1;
-            for (int back = 0; back < 3; ++back) {
-                int const tip = above ? t + back : t - back;
-                if (std::abs(end - tip) < 1 || (above ? tip > end : tip < end)) break; // no room for a shape
-                if (!commit(draw(kind, l, tip, end, above), 6)) continue;
-                m_taken[above].push_back({l, e});
-                if (kind != 5 && kind != 3) { // finish the tip: a pair of spikes, or leave it plain
-                    int const mid = l + (w - 1) / 2, r = tip + (above ? -1 : 1);
-                    if (idea(c, 6, 3)) { hazard(id::Spike, mid, r, above); if (w % 2 == 0) hazard(id::Spike, mid + 1, r, above); }
+    // An island w blocks wide. Its first row faces the path; the rest hangs off the back in the level's own manner.
+    Shape island(int w, bool above, bool mirror, bool spikes, bool body = true) const {
+        float const back = above ? 30.f : -30.f, left = -15.f * float(w - 1);
+        Shape s;
+        for (int i = 0; i < w; ++i) s.push_back({id::Block, left + 30 * i, 0});
+        if (body && w >= 3) switch (m_look) {
+            case 0: break;                                                                              // plain slabs
+            case 1: for (int i = 1; i < w - 1; ++i) s.push_back({id::Block, left + 30 * i, back}); break; // stepped
+            case 2: s.push_back({id::Block, mirror ? left : -left, back}); break;                          // hooks
+            default: s.push_back({id::Block, left, back}); s.push_back({id::Block, -left, back});         // tables
+        }
+        s = outline(s);
+        if (spikes) { // always centred, always leaving the corners bare once there is room to
+            int const n = w <= 2 ? w : w - 2;
+            for (int i = 0; i < n; ++i) s.push_back({id::Spike, -15.f * float(n - 1) + 30 * i, -back, above ? 180.f : 0.f});
+        }
+        return s;
+    }
+    // For the wave: a triangle whose sides run along its path.
+    static Shape wedge(int size, bool above) {
+        float const out = above ? 30.f : -30.f;
+        Shape s;
+        for (int i = 0; i < size; ++i) {
+            float const x = 15 + 30.f * i;
+            s.push_back({id::Slope, -x, out * i, above ? 180.f : 0.f, 0, above});
+            s.push_back({id::Slope, x, out * i, above ? 180.f : 0.f, 0, !above});
+            for (int k = 0; k < i; ++k) for (float side : {-1.f, 1.f}) s.push_back({id::Block, side * (15 + 30.f * k), out * i});
+        }
+        return outline(s);
+    }
+
+    // Pushes a shape towards the path from below or above until it is exactly m away.
+    bool settle(Shape const& s, float ox, bool above, float m, float& oy) const {
+        oy = above ? -1e9f : 1e9f;
+        for (auto const& p : s) {
+            auto const b = hurts(p, ox, 0);
+            for (int c = col(b.x - b.hw - m - 16); c <= col(b.x + b.hw + m + 16); ++c) {
+                auto it = m_at.find(c);
+                if (it == m_at.end()) continue;
+                for (auto const& q : it->second) {
+                    float const h = boxOf(q) + m;
+                    if (std::abs(q.x - b.x) >= b.hw + h) continue;
+                    if (p.id == id::Slope) {
+                        float const edge = slopeEdge(p, ox, 0, q.x - h, q.x + h);
+                        oy = above ? std::max(oy, q.y + h - edge) : std::min(oy, q.y - h - edge);
+                    } else oy = above ? std::max(oy, q.y + h + b.hh - b.y) : std::min(oy, q.y - h - b.hh - b.y);
                 }
-                return true;
             }
+        }
+        if (std::abs(oy) > 1e8f) return false;
+        oy += above ? .05f : -.05f;
+        return true;
+    }
+    bool fits(Shape const& s, float ox, float oy, float gap) const {
+        for (auto const& p : s) {
+            auto const b = looks(p, ox, oy);
+            if (b.y - b.hh < kGround + 2 || !vacant(b, gap)) return false;
+        }
+        return true;
+    }
+    void place(Shape const& s, float ox, float oy, bool above, bool fixed = false) {
+        ++m_groups;
+        for (auto const& p : s) {
+            Put o{p.id, ox + p.dx, oy + p.dy, p.rot, p.flip};
+            o.wide = p.wide;
+            o.edges = p.edges;
+            o.group = m_groups;
+            o.away = above ? 1 : -1;
+            (fixed ? m_out.fixed : m_out.pieces).push_back(o);
+        }
+        for (auto const& p : s) {
+            occupy(looks(p, ox, oy));
+            for (int c = col(ox + p.dx - 50); c <= col(ox + p.dx + 50); ++c) m_solid[c].push_back({p, ox, oy});
+        }
+    }
+
+    // ---- transitions ----
+    // The orb of a transition sits in the exact middle of its portal.
+    void centrePortals() {
+        for (auto& o : m_out.fixed) for (int m = 1; m <= 8; ++m) if (o.id == id::portal(Mode(m)))
+            for (auto const& q : m_out.fixed)
+                if ((q.id == id::OrbYellow || q.id == id::OrbPink || q.id == id::OrbRed || q.id == id::OrbBlue || q.id == id::OrbBlack
+                    || q.id == id::OrbGreen || q.id == id::OrbDash) && std::abs(q.x - o.x) < 26 && std::abs(q.y - o.y) < 34) o.y = q.y;
+    }
+
+    // A portal stands on a platform, never in it.
+    void lift() {
+        for (auto& o : m_out.fixed) {
+            bool portal = o.id == id::Mini || o.id == id::Big || o.id == id::GravityUp || o.id == id::GravityNormal;
+            for (int m = 1; m <= 8; ++m) portal |= o.id == id::portal(Mode(m));
+            if (!portal) continue;
+            for (auto const& d : m_decks) {
+                if (o.x + 14 < d.left || o.x - 14 > d.right || std::abs(o.y - (d.above ? d.y + 15 : d.y - 15)) > 59) continue;
+                float const y = d.above ? d.y - 45 : d.y + 45;
+                bool caught = true;
+                for (int c = col(o.x - 60); c <= col(o.x); ++c) if (auto it = m_at.find(c); it != m_at.end())
+                    for (auto const& p : it->second) if (p.x > o.x - 34 && p.x < o.x) caught &= std::abs(p.y - y) < 36;
+                for (auto const& q : m_out.fixed) if (&q != &o && q.group == 0 && std::abs(q.x - o.x) < 20 && std::abs(q.y - o.y) < 4) caught = false;
+                if (caught) { o.y = y; occupy({o.x, y, 18, 44}); }
+                break;
+            }
+        }
+    }
+
+    // ---- platforms ----
+    void platforms() {
+        std::vector<Deck> decks;
+        // Where the player really touches the blocks laid down during the run.
+        for (int i = 0; i < int(m_path.size()); ++i) {
+            auto const& p = m_path[i];
+            if (p.mode == Mode::Wave) continue;
+            for (bool above : {false, true}) {
+                float const face = above ? p.y + p.half : p.y - p.half;
+                int const line = int(std::lround(face / kCell)), r = above ? line : line - 1;
+                if (std::abs(face - line * kCell) > 1.6f) continue;
+                int hit = -1000000;
+                for (int c = col(p.x - p.half + .5f); c <= col(p.x + p.half - .5f); ++c) if (m_cells.contains({c, r})) hit = c;
+                if (hit < -999999) continue;
+                Deck* d = nullptr;
+                for (auto it = decks.rbegin(); it != decks.rend() && !d; ++it) if (it->above == above) { d = &*it; break; }
+                if (!d || i - d->to > 6 || std::abs(d->y - line * kCell) > 1) {
+                    decks.push_back({above, line * kCell, 0, 0, i, i, false, {}});
+                    d = &decks.back();
+                }
+                d->to = i;
+                // Only counts if the player came to rest on it, not if it just flew past at that height.
+                // Holding the button lands and jumps again in a single step, which counts too.
+                float const up = above ? -1.f : 1.f;
+                bool const bounce = i && i + 1 < int(m_path.size()) && up * (p.y - m_path[i - 1].y) <= 0 && up * (m_path[i + 1].y - p.y) > 0;
+                d->real |= p.ground || bounce || (i && std::abs(p.y - m_path[i - 1].y) < .02f);
+                float edge = (hit + 1) * kCell;
+                while (m_cells.contains({int(edge / kCell), r})) edge += kCell;
+                d->right = edge;
+            }
+        }
+        std::erase_if(decks, [](Deck const& d) { return !d.real; });
+        // How much platform there is in front of the landing. Tight ones start right under the player's front edge,
+        // so arriving early means arriving at nothing.
+        auto slack = [&](float half, float v) {
+            float const tight = -(2 * half - v * float(m_target) - 4);
+            return 28.f + (std::min(4.f, tight) - 28.f) * m_d;
+        };
+        for (auto& d : decks) {
+            auto const &a = m_path[d.from], &b = m_path[d.to];
+            float const v = tickLength(m_path[std::max(0, d.to - 1)], b);
+            bool click = false;
+            for (auto const& in : m_inputs) click |= in.down && std::abs(in.t - b.t) < 0.022;
+            // Only if that click is what took the player off it. Otherwise it simply walked off the end.
+            auto const& after = m_path[std::min(d.to + 3, int(m_path.size()) - 1)];
+            click = click && (d.above ? after.y < b.y - .3f : after.y > b.y + .3f);
+            float pad = 0;
+            for (auto const& o : m_out.fixed)
+                if ((o.id == id::PadYellow || o.id == id::PadPink || o.id == id::PadRed) && std::abs(o.x - b.x) < 45 && std::abs(o.y - d.y) < 30) pad = o.x + 15;
+            d.left = a.x - a.half - slack(a.half, v);
+            if (d.from < 2 || a.dashing) d.left = a.x - a.half - 20;
+            // Nor may it catch the player any sooner than it did in the run.
+            float const mid = d.above ? d.y + 15 : d.y - 15;
+            for (int i = d.from - 1; i >= 0 && i > d.from - 90; --i)
+                if (std::abs(m_path[i].y - mid) < 14.9f + m_path[i].half) d.left = std::max(d.left, std::min(m_path[i].x + m_path[i].half + .1f, a.x + a.half - .2f));
+            // The far end is the last moment to click: past it there is nothing left to jump from.
+            if (pad > 0) d.right = pad;
+            else if (click) d.right = b.x - b.half + std::max(6.f, v * float(m_target));
+            else { // the player drops off this one, so it ends exactly where that happened
+                d.runOff = true;
+                if (d.to + 1 < int(m_path.size())) d.right = b.x - b.half + v * .5f;
+            }
+        }
+        // Neighbours at the same height become one platform with something to jump over.
+        std::vector<Deck> joined;
+        for (auto const& d : decks) {
+            Deck* last = nullptr;
+            for (auto it = joined.rbegin(); it != joined.rend(); ++it) // the same stretch again, or nearly
+                if (it->above == d.above && std::abs(it->y - d.y) < 1 && d.left < it->right + 24 && d.right > it->left - 24) { last = &*it; break; }
+            if (last) {
+                if (m_path[d.from].mode != Mode::Spider && !isFlying(m_path[d.from].mode)) last->jumps.push_back({last->to, d.from});
+                if (d.right >= last->right) { last->right = d.right; last->runOff = d.runOff; last->to = d.to; }
+                last->left = std::min(last->left, d.left);
+                continue;
+            }
+            for (auto it = joined.rbegin(); it != joined.rend(); ++it) if (it->above == d.above) { last = &*it; break; }
+            if (last && std::abs(last->y - d.y) < 1 && d.left - last->right < 165 && idea(m_path[d.from].t, 31, 5) < 3
+                && m_path[d.from].mode != Mode::Spider && !isFlying(m_path[d.from].mode)) {
+                last->jumps.push_back({last->to, d.from});
+                last->to = d.to;
+                last->right = d.right;
+                last->runOff = d.runOff;
+            } else joined.push_back(d);
+        }
+        for (auto& d : joined) deck(d);
+        for (auto& d : joined) for (auto [from, to] : d.jumps) jump(d, from, to);
+        m_decks = std::move(joined);
+    }
+    void deck(Deck& d) {
+        // Rarely a whole number of blocks, so they all stretch or shrink a touch to fit.
+        float const cy = d.above ? d.y + 15 : d.y - 15;
+        auto free = [&](Shape const& s, float m) { return std::all_of(s.begin(), s.end(), [&](Part const& p) { return clear(p, 0, 0, m); }); };
+        // Anything of it the player would hit from the side goes: it must have flown past there.
+        auto probe = [&](float l, float r) { return free({{id::Block, (l + r) / 2, cy, 0, 0, false, (r - l) / 30}}, -0.9f); };
+        if (d.right - d.left < 4) d.right = d.left + 4;
+        while (d.right - d.left > 24 && !probe(d.left, d.left + 6)) d.left += 6;
+        while (d.right - d.left > 24 && !probe(d.right - 6, d.right)) d.right -= 6;
+        // Very short ones may grow, but only into free space.
+        auto open = [&](float l, float r) { return free({{id::Block, (l + r) / 2, cy, 0, 0, false, (r - l) / 30}}, -.05f); };
+        for (int i = 0; i < 12 && d.right - d.left < 24; ++i) {
+            if (open(d.right, d.right + 2)) d.right += 2;
+            if (open(d.left - 2, d.left)) d.left -= 2;
+        }
+        int const n = std::max(1, int(std::lround((d.right - d.left) / kCell)));
+        float const wide = (d.right - d.left) / kCell / float(n), step = kCell * wide;
+        Shape s;
+        for (int i = 0; i < n; ++i) s.push_back({id::Block, d.left + step * (float(i) + .5f), cy, 0, 0, false, wide});
+        // The back of it follows the same manner as every island.
+        int const w = n;
+        float const back = d.above ? 30.f : -30.f, l = d.left + step / 2, r = d.right - step / 2;
+        Shape body;
+        if (w >= 3) switch (m_look) {
+            case 0: break;
+            case 1: for (int i = 1; i < w - 1; ++i) body.push_back({id::Block, l + step * float(i), cy + back, 0, 0, false, wide}); break;
+            case 2: body.push_back({id::Block, (d.from / 7) % 2 ? l : r, cy + back, 0, 0, false, wide}); break;
+            default: body.push_back({id::Block, l, cy + back, 0, 0, false, wide}); body.push_back({id::Block, r, cy + back, 0, 0, false, wide});
+        }
+        if (fits(body, 0, 0, 2) && free(body, 6)) s.insert(s.end(), body.begin(), body.end());
+        place(outline(s), 0, 0, d.above, true);
+    }
+    // Spikes on a platform, filling exactly the stretch the jump clears.
+    void jump(Deck const& d, int from, int to) {
+        float const y = d.above ? d.y - 15 : d.y + 15;
+        Part const spike{id::Spike, 0, y, d.above ? 180.f : 0.f};
+        float first = 0, last = 0;
+        for (float x = m_path[from].x; x <= m_path[to].x; x += 1) if (clear(spike, x, 0, m_margin)) { if (first == 0) first = x; last = x; }
+        if (first == 0 || first - 15 < d.left || last + 15 > d.right) return;
+        float const wide = last - first;
+        int n = int(wide / 30) + 1;
+        std::vector<float> xs;
+        if (m_d < 0.35f || n == 1) xs = {(first + last) / 2};
+        else if (m_d < 0.62f) xs = {(first + last) / 2 - 15, (first + last) / 2 + 15};
+        else if (n <= 4) for (int i = 0; i < n; ++i) xs.push_back(first + wide * float(i) / float(std::max(1, n - 1)));
+        else xs = {first, first + 30, last - 30, last}; // long jumps: a pair at either end
+        Shape s;
+        for (float x : xs) if (vacant({x, y, 14.8f, 14.f}, 0)) s.push_back({id::Spike, x, y, spike.rot});
+        place(s, 0, 0, !d.above ? false : true);
+    }
+
+    // ---- gates ----
+    std::vector<Event> events() const {
+        std::vector<Event> out;
+        size_t at = 1;
+        for (size_t n = 0; n < m_inputs.size(); ++n) {
+            while (at + 1 < m_path.size() && m_path[at].t < m_inputs[n].t - 1e-6) ++at;
+            if (at < 4 || at + 4 >= m_path.size()) continue;
+            auto const& p = m_path[at];
+            bool const steers = p.mode == Mode::Wave || p.mode == Mode::Ship;
+            if (!m_inputs[n].down && !steers) continue;
+            Event e{int(at), tickLength(m_path[at - 1], p), m_path[at].y - m_path[at - 1].y, 0, isFlying(p.mode)};
+            if (std::abs(e.vy) > 20) e.vy = 0;
+            // A ship keeps its speed, so an error in timing turns into a drift that keeps growing.
+            if (p.mode == Mode::Ship && at > 4 && at + 5 < m_path.size()) {
+                auto pull = [&](size_t i) { return m_path[i + 1].y - 2 * m_path[i].y + m_path[i - 1].y; };
+                e.bend = (pull(at + 2) + pull(at + 3)) / 2 - (pull(at - 2) + pull(at - 3)) / 2;
+            }
+            // The comparison only holds until something else happens to the player.
+            double until = p.t + 0.6;
+            for (size_t k = n + 1; k < m_inputs.size(); ++k) if (p.mode != Mode::Ship && (m_inputs[k].down || steers)) { until = std::min(until, m_inputs[k].t + 0.03); break; }
+            size_t end = at;
+            while (end + 1 < m_path.size() && m_path[end].t < until) ++end;
+            if (p.mode == Mode::Ship) for (size_t i = at; i < end; ++i) if (m_path[i].mode != Mode::Ship) { end = i; break; }
+            e.limit = int(end);
+            out.push_back(e);
+        }
+        return out;
+    }
+    // Clicking `ticks` late (or early, if negative) moves the rest of the path sideways by that much,
+    // and up or down by however far the player would have carried on. Does that run into this?
+    template <class F> bool off(Event const& e, int ticks, F&& solid) const {
+        float const dx = e.speed * float(ticks), dy = e.vy * float(ticks);
+        Ghost g{0, 0, 0, -1e9f, 0, Mode::Cube, false};
+        for (int i = e.at; i <= e.limit; i += 2) {
+            auto const& p = m_path[i];
+            float const x = e.bend != 0 ? p.x : p.x + dx;
+            float const y = e.bend != 0 ? p.y - e.bend * float(ticks) * float(i - e.at) : p.y + dy;
+            g = {x, y, boxOf(p), i == e.at ? x - 3 : g.x, i == e.at ? y : g.y, p.mode, p.flipped};
+            auto const c = solid(g);
+            if (c == Death) return true;
+            // Came down somewhere else than planned: from here on it's a different run, and it's alive.
+            if (c == Safe && i > e.at + 12 && std::abs(y - m_path[i].y) > 2) return false;
         }
         return false;
     }
-
-    void structures() {
-        int const a = m_cols.begin()->first + 10, b = m_cols.rbegin()->first - 4;
-        int const space = int(std::lround(mix(8, 5)));
-        for (auto const& t : turns(a, b)) {
-            auto k = at(t.c);
-            if (k->fly && k->mode == Mode::Wave) continue; // walls() did those
-            bool const above = !t.peak;
-            // One shape per phrase, with a second one for its answer on the other side.
-            int const kind = idea(t.c, 5, 6), other = idea(t.c, 9, 6), scheme = idea(t.c, 7, 4);
-            if (!k->fly && above && scheme == 0) continue; // some phrases keep an open sky
-            bool const placed = stand(t.c, above, above ? other : kind, space);
-            // Gates: the same shape facing it, so there is one clear gap to go through.
-            if (placed && k->fly && scheme < 2) stand(t.c, !above, above ? other : kind, space);
-        }
-        // Flying past long empty stretches would be a free ride: put something there, still spaced out.
-        int const most = int(mix(16, 11));
-        for (bool above : {false, true}) for (int c = a, since = 0; c <= b; ++c) {
-            if (!flies(c) || closed(c, above)) { since = 0; continue; }
-            if (++since < most) continue;
-            for (int k = 0; k < 6; ++k) if (stand(c, above, (idea(c, above ? 9 : 5, 6) + k) % 6, 2)) { since = 0; break; }
-        }
+    static constexpr int kSteps[] = {1, 2, 3, 4, 5, 6, 8, 10, 13, 17, 22, 28, 36, 46};
+    template <class F> int survives(Event const& e, int sign, F&& solid) const {
+        for (int n : kSteps) if (off(e, n * sign, solid)) return n;
+        return 60;
     }
-    // Is this side built up all the way from close to the player out to the rail?
-    bool closed(int c, bool above) const {
-        auto k = at(c);
-        int const out = above ? 1 : -1, end = rail(c, !above);
-        int r = col(above ? k->hi : k->lo), n = 0;
-        while (r != end && !m_used.contains({c, r}) && n < 5) { r += out; ++n; }
-        if (n >= 5) return false;
-        for (; r != end; r += out) if (!m_used.contains({c, r})) return false;
-        return true;
+    Contact anything(Ghost const& g) const {
+        auto it = m_solid.find(col(g.x));
+        Contact worst = Miss;
+        if (it != m_solid.end()) for (auto const& [p, ox, oy] : it->second) worst = std::max(worst, contact(p, ox, oy, g));
+        return worst;
+    }
+    int window(Event const& e, int sign) const {
+        int n = survives(e, sign, [&](Ghost const& g) { return anything(g); });
+        if (sign > 0) for (auto const& d : m_decks) // too late to jump: the platform has ended
+            if (!d.runOff && std::abs(m_path[e.at].x - m_path[d.to].x) < 8 && std::abs(m_path[e.at].y - m_path[d.to].y) < 8)
+                n = std::min(n, std::max(1, int((d.right - (m_path[e.at].x - m_path[e.at].half)) / e.speed)));
+        return n;
     }
 
-    // ---- walls ----
-    // The edge of a corridor as one grid height per `step` columns, moving at most a cell each time,
-    // which makes 45 degree slopes for the wave and long gentle ones for the ship.
-    std::map<int, int> edge(int a, int b, bool above, float margin, int step) const {
-        std::map<int, int> h;
-        for (int e = a; e <= b + step; e += step) {
-            float const x = e * kCell, reach = step > 1 ? step * kCell * 1.5f : 13;
-            float ext = above ? -1e9f : 1e9f;
-            for (int c = col(x - reach) - 1; c <= col(x + reach) + 1; ++c) if (auto it = m_path.find(c); it != m_path.end())
-                for (auto const& p : it->second) if (std::abs(p.x - x) <= reach)
-                    ext = above ? std::max(ext, p.y + half(p)) : std::min(ext, p.y - half(p));
-            if (std::abs(ext) > 1e8f) continue;
-            h[e] = above ? int(std::ceil((ext + margin) / kCell)) : std::max(kGroundRow, int(std::floor((ext - margin) / kCell)));
-        }
-        auto ease = [&](auto from, auto to) {
-            for (std::optional<int> last; from != to; ++from) {
-                int& v = from->second;
-                if (last) v = above ? std::max(v, *last - 1) : std::min(v, *last + 1);
-                last = v;
-            }
-        };
-        ease(h.begin(), h.end());
-        ease(h.rbegin(), h.rend());
-        return h;
-    }
-    void corridor(int a, int b, bool above, int step) {
-        auto const h = edge(a, b, above, step > 1 ? mix(46, 20) : mix(40, 14), step);
-        int const out = above ? 1 : -1;
-        auto section = [&](int e) -> std::optional<Sketch> { // one step's worth of wall
-            auto l = h.find(e), r = h.find(e + step);
-            if (l == h.end() || r == h.end()) return {};
-            Sketch s;
-            int const base = above ? std::max(l->second, r->second) : std::min(l->second, r->second) - 1;
-            if (l->second == r->second) s.fill(e, e + step - 1, base, base + out);
-            else { // the back runs parallel to the front, so the wall is an even band
-                bool const falls = r->second < l->second;
-                s.ramps.push_back({e, std::min(l->second, r->second), step, above, falls});
-                s.fill(e, e + step - 1, base, base);
-                if (base + out >= kGroundRow) s.ramps.push_back({e, base + out, step, !above, falls, true});
-            }
-            return s;
-        };
-        // Only stretches long enough to read as a wall.
-        std::vector<std::pair<int, Sketch>> run;
-        auto flush = [&] {
-            if (int(run.size()) * step >= 6) {
-                int const first = run.front().first, last = run.back().first + step - 1;
-                for (auto const& [e, s] : run) commit(s, 4);
-                m_taken[above].push_back({first, last});
-                // Tie both ends to the rail, so the back of the wall is closed. A flat piece takes a stem best.
-                auto tie = [&](auto from, auto to) {
-                    auto best = from;
-                    int n = 0;
-                    for (auto it = from; it != to && n < 6; ++it, ++n) if (it->second.ramps.empty()) { best = it; break; }
-                    int const c = step > 1 ? best->first : std::min(best->first, last - 1);
-                    int const end = rail(c, !above);
-                    Sketch stem;
-                    for (int k = c; k <= c + 1; ++k) {
-                        int r = above ? int(std::ceil(at(k)->hi / kCell)) : int(std::floor(at(k)->lo / kCell)) - 1;
-                        while (r != end && !m_used.contains({k, r}) && (above ? r < end : r > end)) r += out;
-                        while (m_used.contains({k, r})) r += out;
-                        if (above ? r <= end : r >= end) stem.fill(k, k, r, end);
-                    }
-                    commit(stem, 3, true);
+    void gates() {
+        int number = 0;
+        for (auto const& e : events()) {
+            ++number;
+            auto const& p = m_path[e.at];
+            if (p.y - p.half < kGround + 5) continue; // still on the run-up
+            for (int sign : {1, -1}) {
+                int const now = window(e, sign);
+                if (now <= m_target) continue;
+                struct Best { float score = 1e9f; Shape s; float x = 0, y = 0; bool above = false; } best;
+                bool const spiky = idea(p.t, 41, 3) > 0;
+                auto attempt = [&](Shape const& s, float x, bool above, float bonus, float extra = 0) {
+                    float y;
+                    if (!settle(s, x, above, m_margin + extra, y) || !fits(s, x, y, m_space * .5f)) return;
+                    int const n = survives(e, sign, [&](Ghost const& g) {
+                        Contact worst = Miss;
+                        for (auto const& q : s) worst = std::max(worst, contact(q, x, y, g));
+                        return worst;
+                    });
+                    if (n >= now) return;
+                    float const score = float(std::max(n, m_target)) - bonus;
+                    if (score < best.score) best = {score, s, x, y, above};
                 };
-                tie(run.begin(), run.end());
-                if (last - first > 12) tie(run.rbegin(), run.rend());
-            }
-            run.clear();
-        };
-        for (int e = a; e + step - 1 <= b; e += step) {
-            auto s = section(e);
-            bool ok = s.has_value() && free(e, e + step - 1, above, 1); // not where there is a platform already
-            if (ok) for (auto [c, r] : s->blocks)
-                ok &= r < kGroundRow || (!m_used.contains({c, r}) && !reserved(c * kCell + 15, r * kCell + 15, 15, 15) && clear(c * kCell + 15, r * kCell + 15, 15, 15, -10, 4));
-            if (ok) for (auto const& p : s->ramps)
-                ok &= (p.back || slopeClear(p.c * kCell, (p.c + p.wide) * kCell, (p.r + p.falls) * kCell, (p.r + !p.falls) * kCell, p.roof, 2.8f)) && !m_used.contains({p.c, p.r}) && !reserved((p.c + p.wide * .5f) * kCell, p.r * kCell + 15, p.wide * 15.f, 15);
-            if (!ok) { flush(); continue; }
-            run.push_back({e, *s});
-        }
-        flush();
-    }
-    // A clean triangle on a stem, on the inside of a turn.
-    void wedge(Turn const& t, int size, int space) {
-        bool const above = !t.peak;
-        int const out = above ? 1 : -1;
-        for (int shift : {0, -1, 1}) {
-            int const c = t.c + shift, l = c - size + 1, e = c + size; // the point sits between c and c + 1
-            int const end = rail(c, !above);
-            if (!at(c) || end < 0 || !free(l, e, above, space)) continue;
-            float const m = mix(40, 14);
-            int const first = above ? int(std::ceil((at(c)->hi + m) / kCell)) : int(std::floor((at(c)->lo - m) / kCell)) - 1;
-            for (int back = 0; back < 3; ++back) {
-                int const tip = first + out * back;
-                if (std::abs(end - tip) < 1 || (above ? tip > end : tip < end)) break;
-                Sketch s;
-                for (int i = 0; i < size; ++i) {
-                    int const r = tip + out * i;
-                    if (above ? r > end : r < end) break;
-                    s.ramps.push_back({c - i, r, 1, above, above});
-                    s.ramps.push_back({c + 1 + i, r, 1, above, !above});
-                    if (i) s.fill(c - i + 1, c + i, r, r);
+                for (int step = 6; e.at + step <= e.limit; step += 9) for (bool above : {false, true}) {
+                    float const x = m_path[e.at + step].x;
+                    if (p.mode == Mode::Wave)
+                        for (int size : {4, 3, 2, 1}) for (float shift : {0.f, -12.f, 12.f}) attempt(wedge(size, above), x + shift, above, .3f * float(size));
+                    for (int w : {4, 3, 2, 1}) for (float shift : {0.f, 15.f * float(w)})
+                        for (bool tips : {false, true}) // the section's own style first, the other if it's needed
+                            attempt(island(w, above, sign < 0, tips || w == 1), x + shift, above, .25f * float(w) + (tips == spiky ? 1.5f : 0.f)
+                                - (p.mode == Mode::Wave ? 6.f : 0.f)); // slopes come first for the wave
                 }
-                int const stem = tip + out * size;
-                if (above ? stem <= end : stem >= end) s.fill(c, c + 1, stem, end);
-                if (!commit(s, 6)) continue;
-                m_taken[above].push_back({l, e});
-                return;
+                // Jumping too early: something low overhead just before the edge.
+                if (sign < 0 && !e.flying && p.mode != Mode::Spider) for (int w : {3, 2}) for (float back : {10.f, 25.f, 40.f, 60.f})
+                    for (bool tips : {false, true}) attempt(island(w, !p.flipped, true, tips), p.x - back - 15.f * float(w), !p.flipped, .25f * float(w) + (tips == spiky ? 1.5f : 0.f), 6);
+                if (best.score > 1e8f) continue;
+                place(best.s, best.x, best.y, best.above);
+                m_gates.push_back({best.x, best.y, best.above, e.flying});
             }
         }
     }
 
-    void walls() {
-        std::vector<int> cols;
-        for (auto const& [c, k] : m_cols) if (k.fly && !k.surf) cols.push_back(c);
-        for (size_t i = 0; i < cols.size();) {
-            size_t j = i;
-            while (j + 1 < cols.size() && cols[j + 1] == cols[j] + 1 && m_cols[cols[j + 1]].phrase == m_cols[cols[i]].phrase
-                && m_cols[cols[j + 1]].mode == m_cols[cols[i]].mode) ++j;
-            int const a = cols[i], b = cols[j];
-            Mode const mode = m_cols[a].mode;
-            if (mode == Mode::Wave) {
-                int const scheme = idea(a, 3, 4), size = 2 + idea(a, 4, 3), space = int(mix(3, 1));
-                if (scheme == 0 || scheme == 2) corridor(a, b, false, 1);
-                if (scheme == 0 || scheme == 3) corridor(a, b, true, 1);
-                if (scheme) for (auto const& t : turns(a, b)) wedge(t, size, space);
-            } else if (mode == Mode::Ship && idea(a, 3, 2) == 0) {
-                corridor(a, b, false, 2);
-                corridor(a, b, true, 2);
+    // ---- the border ----
+    void heights() {
+        float const room = (8.f + (6.5f - 8.f) * m_d) * kCell;
+        std::map<int, std::vector<int>> phrases;
+        for (auto const& [c, all] : m_at) phrases[int(std::floor((all.front().t - m_line.origin) / (m_line.beat * 8)))].push_back(c);
+        for (auto const& [ph, cols] : phrases) {
+            float lo = 1e9f, hi = -1e9f;
+            for (int c : cols) { lo = std::min(lo, m_edge[c].first); hi = std::max(hi, m_edge[c].second); }
+            for (int c : cols) {
+                m_low[c] = std::max(kGround, std::floor((lo - room) / kCell) * kCell);
+                m_high[c] = std::ceil((hi + room) / kCell) * kCell;
             }
-            i = j + 1;
+        }
+    }
+    void rails() {
+        int const start = m_at.begin()->first;
+        for (bool above : {false, true}) {
+            auto const& h = above ? m_high : m_low;
+            float before = -1;
+            for (auto const& [c, y] : h) {
+                if (above && c < start + 14) continue;
+                float const x = c * kCell + 15, out = above ? 30.f : -30.f;
+                Shape s;
+                bool const ground = !above && y <= kGround + 1;
+                if (!ground) s.push_back({id::Block, x, y + out / 2, 0, above ? 4 : 1});
+                if (before >= 0 && std::abs(before - y) > 1) { // step to the next level
+                    bool const inward = above ? before > y : before < y;
+                    float const at = inward ? x : x - 30;
+                    for (float q = std::min(before, y) + 15; q < std::max(before, y); q += 30)
+                        if (q > kGround && !(at == x && std::abs(q - (y + out / 2)) < 1)) s.push_back({id::Block, at, q, 0, 10});
+                }
+                if (Part const spike{id::Spike, x, y - out / 2, above ? 180.f : 0.f}; clear(spike, 0, 0, 30)
+                    && !(before >= 0 && std::abs(before - y) > 1)) s.push_back(spike);
+                before = y;
+                // Steps can meet the spike of the column before: whatever is there already wins.
+                std::erase_if(s, [&](Part const& p) { return !vacant(looks(p, 0, 0), -1) || !clear(p, 0, 0, 3); });
+                if (!s.empty()) place(s, 0, 0, above);
+            }
         }
     }
 
-    uint32_t m_seed;
-    double m_d;
-    std::vector<Put> m_reserved, m_out;
-    std::map<int, std::vector<PlayerSample>> m_path;
-    std::map<int, Col> m_cols;
-    std::set<Cell> m_used, m_blocks, m_slabs;
-    std::map<int, int> m_floor, m_roof;
+    // Flying sections could simply be flown around. So every few blocks a pillar reaches from the border
+    // to just short of the path, always the same two blocks wide, and closes that off.
+    void pillars() {
+        int last[2] = {-1000, -1000};
+        for (auto const& [c, e] : m_edge) {
+            bool const flying = isFlying(m_at[c].front().mode);
+            if (!flying) continue;
+            for (bool above : {false, true}) {
+                int const since = c - last[above];
+                if (since < 9) continue;
+                auto const& border = above ? m_high : m_low;
+                auto here = border.find(c), next = border.find(c + 1);
+                if (here == border.end() || next == border.end() || here->second != next->second) continue;
+                float const x = (c + 1) * kCell, dir = above ? -1.f : 1.f;
+                // As far in as it goes while leaving the player and whatever is already there alone.
+                Shape s;
+                for (int i = 0; i < 40; ++i) {
+                    float const y = here->second + dir * (15 + 30.f * float(i));
+                    Part const l{id::Block, x - 15, y}, r{id::Block, x + 15, y};
+                    if (!clear(l, 0, 0, 34) || !clear(r, 0, 0, 34) || !vacant(looks(l, 0, 0), 10) || !vacant(looks(r, 0, 0), 10)) break;
+                    s.push_back(l);
+                    s.push_back(r);
+                }
+                if (s.size() < 4) { if (since > 14) last[above] = c - 6; continue; }
+                s = outline(s);
+                bool const ground = !above && here->second <= kGround + 1;
+                if (!ground) for (int i : {0, 1}) s[size_t(i)].edges &= above ? ~1 : ~4; // grows out of the border
+                place(s, 0, 0, above);
+                last[above] = c;
+            }
+        }
+    }
+
+    // ---- scenery ----
+    // Out of reach, but it follows the path up and down, so the level itself points where to go.
+    void scenery() {
+        float const near_ = 130.f + (90.f - 130.f) * m_d, gap = 40.f;
+        int n = 0;
+        double const step = m_line.beat * 2;
+        for (double t = m_line.origin + step * std::ceil((1.5 - m_line.origin) / step); t < m_path.back().t - .5; t += step, ++n) {
+            auto it = std::lower_bound(m_path.begin(), m_path.end(), t, [](PlayerSample const& p, double v) { return p.t < v; });
+            if (it == m_path.end()) break;
+            int const c = col(it->x);
+            float lo = 1e9f, hi = -1e9f;
+            for (int k = c - 3; k <= c + 3; ++k) if (auto e = m_edge.find(k); e != m_edge.end()) { lo = std::min(lo, e->second.first); hi = std::max(hi, e->second.second); }
+            if (lo > 1e8f || lo < kGround + 60) continue;
+            int const plan = idea(t, 51, 3);
+            for (bool above : {false, true}) {
+                int const turn = (n + (above ? 2 : 0)) % 4; // four steps, then the same again
+                Shape s;
+                if (turn == 0) s = island(plan == 0 ? 4 : 3, above, false, true);
+                else if (turn == 2) s = {{id::Saw[plan == 1 ? 2 : 1], 0, 0}};
+                else if (turn == 1) s = island(2, above, false, plan == 2);
+                else continue;
+                float const x = it->x;
+                for (float extra : {0.f, 20.f, 40.f}) {
+                    float const y = above ? hi + near_ + extra : lo - near_ - extra;
+                    auto const low = m_low.find(c), high = m_high.find(c);
+                    if (low == m_low.end() || y - 50 < low->second + 24 || y + 50 > high->second - 24) continue;
+                    if (!fits(s, x, y, gap)) continue;
+                    place(s, x, y, above);
+                    break;
+                }
+            }
+        }
+    }
+
+    void measure() {
+        for (auto const& e : events()) if (m_path[e.at].y - m_path[e.at].half > kGround + 5)
+            m_out.windows.push_back(window(e, 1) + window(e, -1) - 1);
+    }
+
+    struct Placed { Part part; float ox, oy; };
+    struct Gate { float x, y; bool above, flying; };
+    std::vector<PlayerSample> const& m_path;
+    std::vector<InputEvent> const& m_inputs;
+    Timeline const& m_line;
+    Settings const& m_cfg;
+    float m_d, m_margin = 0, m_space = 0;
+    int m_target = 0, m_look = 0, m_groups = 0;
+    std::map<int, std::vector<PlayerSample>> m_at;
+    std::map<int, Edge> m_edge;
+    std::map<int, std::vector<Box>> m_taken;
+    std::map<int, std::vector<Placed>> m_solid;
+    std::map<int, float> m_low, m_high;
+    std::set<std::pair<int, int>> m_cells;
     std::vector<Deck> m_decks;
-    std::vector<Span> m_taken[2]; // columns already built on: below the path, above it
+    std::vector<Gate> m_gates;
+    Dressed m_out;
 };
 }
 
-// Same pieces, different look: each stretch of the level gets its own blocks, spikes and saws.
-void restyle(std::vector<Put>& pieces, std::vector<PlayerSample> const& path, Timeline const& line, Settings const& cfg) {
-    struct Saws { int little, medium, large; };
-    constexpr Saws saws[] = {{1707, 1706, 1705}, {98, 89, 88}, {185, 184, 183}, {188, 187, 186}, {399, 398, 397},
-        {1710, 1709, 1708}, {1736, 1735, 1734}, {680, 679, 678}, {1620, 1620, 1619}};
-    struct Spikes { int big, little, pit; };
-    constexpr Spikes spikes[] = {{8, 39, 1715}, {216, 217, 1719}, {8, 39, 135}, {216, 217, 1715}};
-    struct Blocks { int block, slope, wide; }; // only sets that come with matching slopes
-    constexpr Blocks blocks[] = {{1, 1743, 1744}, {467, 1338, 1339}, {83, 289, 291}};
-    std::vector<std::pair<float, int>> marks; // x where each four-bar stretch begins
-    for (auto const& p : path) {
-        int const part = int(std::floor((p.t - line.origin) / (line.beat * 16)));
-        if (marks.empty() || marks.back().second != part) marks.push_back({p.x, part});
-    }
-    for (auto& piece : pieces) {
-        auto it = std::upper_bound(marks.begin(), marks.end(), piece.x, [](float x, auto const& m) { return x < m.first; });
-        uint32_t const part = it == marks.begin() ? 0 : uint32_t(std::prev(it)->second + 8);
-        // Stepping through the lists by odd amounts means neighbours never match.
-        auto const& saw = saws[(cfg.seed + part * 2) % std::size(saws)];
-        auto const& spike = spikes[(cfg.seed + part) % std::size(spikes)];
-        auto const& block = blocks[(cfg.seed / 3 + part) % std::size(blocks)];
-        int id = piece.id;
-        if (id == id::Saw[0]) id = saw.little;
-        else if (id == id::Saw[1]) id = saw.medium;
-        else if (id == id::Saw[2]) id = saw.large;
-        else if (id == id::Spike) id = spike.big;
-        else if (id == id::SmallSpike) id = spike.little;
-        else if (id == id::Pit) id = spike.pit;
-        else if (id == id::Block) id = block.block;
-        else if (id == id::Slope) id = block.slope;
-        else if (id == id::WideSlope) id = block.wide;
-        if (id != piece.id) { piece.base = piece.id; piece.id = id; }
+Dressed dress(std::vector<PlayerSample> const& path, std::vector<Put> const& live, std::vector<InputEvent> const& inputs,
+    Timeline const& line, Settings const& cfg) {
+    return Dresser(path, live, inputs, line, cfg).run();
+}
+
+void restyle(std::vector<Put>& pieces, Settings const& cfg, bool joined) {
+    constexpr int saws[][3] = {{1707, 1706, 1705}, {188, 187, 186}, {1710, 1709, 1708}, {1736, 1735, 1734}, {98, 89, 88}};
+    auto const& saw = saws[cfg.seed % std::size(saws)];
+    std::erase_if(pieces, [&](Put const& p) { return joined && p.id == id::Block && p.edges == 0 && p.group; }); // nothing to draw
+    for (auto& p : pieces) {
+        int id = p.id;
+        float rot = p.rot;
+        for (int i = 0; i < 3; ++i) if (id == id::Saw[i]) id = saw[i];
+        if (id == id::Slope) id = 1338;
+        if (id == id::Block) {
+            id = 467;
+            if (joined) switch (p.edges) { // top 1, right 2, bottom 4, left 8; turning goes clockwise
+                case 1: id = 468; break;
+                case 2: id = 468; rot = 90; break;
+                case 4: id = 468; rot = 180; break;
+                case 8: id = 468; rot = 270; break;
+                case 9: id = 469; break;
+                case 3: id = 469; rot = 90; break;
+                case 6: id = 469; rot = 180; break;
+                case 12: id = 469; rot = 270; break;
+                case 11: id = 470; break;
+                case 7: id = 470; rot = 90; break;
+                case 14: id = 470; rot = 180; break;
+                case 13: id = 470; rot = 270; break;
+                case 10: id = 471; break;
+                case 5: id = 471; rot = 90; break;
+                default: break;
+            }
+        }
+        if (id != p.id) { p.base = p.id; p.id = id; p.rot = rot; }
     }
 }
 
-std::vector<Put> dress(std::vector<PlayerSample> const& path, std::vector<Put> const& live, Timeline const& line, Settings const& cfg) {
-    return Dresser(path, live, line, cfg).run();
-}
-
-size_t cull(std::vector<Put>& pieces, std::vector<Point> const& hits) {
-    size_t before = pieces.size();
-    std::erase_if(pieces, [&](Put const& p) {
-        float reach = 34;
-        for (int i = 0; i < 3; ++i) if (p.id == id::Saw[i]) reach = id::SawRadius[i] * p.scale + 19;
-        return std::any_of(hits.begin(), hits.end(), [&](Point const& h) {
-            return std::abs(h.x - p.x) < reach && std::abs(h.y - p.y) < reach;
-        });
-    });
-    return before - pieces.size();
+size_t relax(std::vector<Put>& pieces, std::vector<Point> const& hits, bool drop) {
+    std::set<int> moved;
+    for (auto const& p : pieces) {
+        float reach = 36;
+        for (int i = 0; i < 3; ++i) if (p.id == id::Saw[i]) reach = id::SawRadius[i] * p.scale + 21;
+        for (auto const& h : hits) if (std::abs(h.x - p.x) < reach && std::abs(h.y - p.y) < reach) { moved.insert(p.group); break; }
+    }
+    if (drop) std::erase_if(pieces, [&](Put const& p) { return moved.contains(p.group); });
+    else for (auto& p : pieces) if (moved.contains(p.group)) p.y += 4.f * float(p.away);
+    return moved.size();
 }
 }

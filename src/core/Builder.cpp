@@ -32,8 +32,7 @@ void LiveBuilder::surface(Step& out, float top, float sign, float fromX, float t
     for (int c = int(std::floor(fromX / kCell)); c <= int(std::floor(toX / kCell)); ++c)
         if (!m_cells.contains({c, row}) && !crossed(c * kCell + kHalf, cy)) {
             m_cells.insert({c, row});
-            if (m_slabs) put(out, id::Slab, c * kCell + kHalf, top - sign * 7);
-            else put(out, id::Block, c * kCell + kHalf, cy);
+            put(out, id::Block, c * kCell + kHalf, cy);
         }
 }
 
@@ -85,7 +84,6 @@ void LiveBuilder::placeOrb(Step& out, PlayerSample const& p, Tap const& tap) {
 void LiveBuilder::takeOff(float surfaceY, Mode mode) {
     m_lastSurface = surfaceY;
     int const ph = phrase(m_path.empty() ? 0 : m_path.back().t);
-    m_slabs = phraseChoice(m_ideas, ph, 11, 4) == 0; // whole phrases of thin platforms
     if (mode == Mode::Ball || mode == Mode::Spider) m_drop = 3 + int(m_rng() % 3);
     else {
         // Climb, stay level, step down, or wander: one direction for a whole phrase.
@@ -155,14 +153,14 @@ void LiveBuilder::steer(Step& out, PlayerSample const& p, double until) {
         else surface(out, m_roof, -1, p.x - p.half, p.x + kCell);
     } else if (p.vy > 0 && head > high && !p.dashing && !waveSoon(p)) {
         float next = std::ceil((head + 1.5f) / kCell) * kCell;
-        if (next - head < 16) { m_slabs = false; m_roof = next; surface(out, next, -1, p.x - p.half, p.x + kCell); }
+        if (next - head < 16) { m_roof = next; surface(out, next, -1, p.x - p.half, p.x + kCell); }
     }
     if (m_floor > 0) {
         if (foot > m_floor + 14 || foot < m_floor - 12 || waveSoon(p)) m_floor = 0;
         else surface(out, m_floor, 1, p.x - p.half, p.x + kCell);
     } else if (p.vy < 0 && foot < low && !p.dashing && !waveSoon(p)) {
         float next = std::floor((foot - 1.5f) / kCell) * kCell;
-        if (foot - next < 16) { m_slabs = false; m_floor = next; surface(out, next, 1, p.x - p.half, p.x + kCell); }
+        if (foot - next < 16) { m_floor = next; surface(out, next, 1, p.x - p.half, p.x + kCell); }
     }
     // Sliding along a ledge is dull: a pad throws it back up.
     if (p.ground && m_wasGround && !p.flipped && settled && !markSoon && until > 0.16 && !m_down) {
@@ -175,7 +173,10 @@ void LiveBuilder::steer(Step& out, PlayerSample const& p, double until) {
 // Portals face the way the player is moving, a little ahead at the point of first contact.
 void LiveBuilder::portalPut(Step& out, PlayerSample const& p, int id, float reach, float minY, float speed) {
     double const v = p.dashing ? 0 : p.vy;
-    float const y = std::max(p.y + float(v * reach / std::max(200.f, speed) * 0.6), kGround + minY);
+    float y = std::max(p.y + float(v * reach / std::max(200.f, speed) * 0.6), kGround + minY);
+    // On a platform, portals stand on it rather than through it.
+    if (p.ground && !p.dashing) y = p.flipped ? p.y + p.half - 45 : p.y - p.half + 45;
+    m_lastPortal = p.x + reach;
     float turn = float(-std::atan2(v, double(std::max(200.f, speed))) * 180 / 3.14159265);
     for (int s : id::Speed) if (id == s) turn = 0; // a tilted one changes speed at a different moment each time
     turn = std::abs(turn) < 20 ? 0 : std::round(std::clamp(turn, -60.f, 60.f) / 15) * 15;
@@ -204,43 +205,56 @@ void LiveBuilder::tick(PlayerSample const& p, Step& out) {
     if (m_path.size() > 1 && m_path[m_path.size() - 2].flipped != p.flipped) m_flippedSince = p.t;
     if (m_down && p.t >= m_release) press(out, p.t, false);
 
-    while (m_speed < m_line.speeds.size() && p.t >= m_line.speeds[m_speed].t)
+    double const untilTap = m_tap < m_line.taps.size() ? m_line.taps[m_tap].t - p.t : 1e9;
+    double const lead = kPortalReach / std::max(200.f, speed); // from touching a portal to being inside it
+    // Portals never overlap each other, and only share a spot with an orb when that is the point.
+    auto roomFor = [&](float reach) { return p.x + reach - m_lastPortal > 46; };
+    bool const quiet = untilTap > 0.26 && p.x - m_pressSpot.x > 22;
+
+    if (m_speed < m_line.speeds.size() && p.t >= m_line.speeds[m_speed].t && roomFor(kSpeedReach)
+        && (quiet || p.t > m_line.speeds[m_speed].t + 0.8))
         portalPut(out, p, id::Speed[m_line.speeds[m_speed++].speed], kSpeedReach, 30, speed);
 
-    auto portal = [&] {
-        portalPut(out, p, id::portal(m_want), kPortalReach, 45, speed);
-        // Gravity only stays flipped in modes that can flip it back themselves.
-        if (p.flipped && m_want != Mode::Ball && m_want != Mode::Spider && m_want != Mode::Swing) m_flipPortal = p.t;
-        if (m_flipPortal == p.t)
-            portalPut(out, p, id::GravityNormal, kPortalReach, 45, speed);
-        m_portalAt = p.t;
-    };
     // Turning gravity round while dropping onto something would slam into it. Wait for a good moment.
     bool const steady = p.ground || p.dashing || p.vy * sign > 200;
     // A wave dies on whatever the player was standing on, so it has to begin in the air.
     bool const grounded = p.ground && foot > kGround + 3;
-    bool const waveNext = m_mode < m_line.modes.size() && m_line.modes[m_mode].mode == Mode::Wave;
-    if (m_mode < m_line.modes.size() && p.t >= m_line.modes[m_mode].t && !(waveNext && grounded)
-        && (!p.flipped || steady || isFlying(p.mode) || p.t > m_line.modes[m_mode].t + 0.6)) {
-        m_want = m_line.modes[m_mode++].mode;
-        m_hasLanding = false;
-        portal();
-        takeOff(foot, m_want);
-    } else if (m_portalAt >= 0 && p.mode != m_want && p.t > m_portalAt + 0.3) { // missed it
-
-        portal();
+    if (m_mode < m_line.modes.size()) {
+        auto const& mark = m_line.modes[m_mode];
+        bool const late = p.t > mark.t + 0.6;
+        // Gravity only stays flipped in modes that can flip it back themselves. Its portal goes first, on its own.
+        bool const upright = mark.mode != Mode::Ball && mark.mode != Mode::Spider && mark.mode != Mode::Swing;
+        if (p.flipped && upright) {
+            if (p.t + lead + 52 / std::max(200.f, speed) >= mark.t && (steady || isFlying(p.mode) || late)
+                && p.t - m_flipPortal > 0.3 && roomFor(kPortalReach)) {
+                portalPut(out, p, id::GravityNormal, kPortalReach, 45, speed);
+                m_flipPortal = p.t;
+                m_hasLanding = false;
+            }
+        } else if (p.t + lead >= mark.t && !(mark.mode == Mode::Wave && grounded) && roomFor(kPortalReach)) {
+            m_want = mark.mode;
+            m_markTime = mark.t;
+            ++m_mode;
+            m_hasLanding = false;
+            portalPut(out, p, id::portal(m_want), kPortalReach, 45, speed);
+            m_portalAt = p.t;
+            takeOff(foot, m_want);
+        }
+    }
+    if (m_portalAt >= 0 && p.mode != m_want && p.t > m_portalAt + 0.3 && roomFor(kPortalReach)) { // missed it
+        for (size_t i = m_puts.size(); i-- > 0;) if (m_puts[i].id == id::portal(m_want)) { m_puts.erase(m_puts.begin() + ptrdiff_t(i)); break; }
+        portalPut(out, p, id::portal(m_want), kPortalReach, 45, speed);
+        m_portalAt = p.t;
     }
 
     while (m_twist < m_line.twists.size() && p.t >= m_line.twists[m_twist].t) {
         constexpr int ids[] = {id::GravityUp, id::GravityNormal, id::Mini, id::Big};
         auto kind = m_line.twists[m_twist].kind;
-        bool const flip = kind == Twist::FlipUp || kind == Twist::FlipDown;
+        bool const flip = kind == Twist::FlipUp || kind == Twist::FlipDown, late = p.t > m_line.twists[m_twist].t + 1.5;
         if (kind == Twist::Big && p.half > 14) { ++m_twist; continue; } // never went mini
         if (flip && p.flipped == (kind == Twist::FlipUp)) { ++m_twist; continue; } // already that way
-        if (flip && !steady) {
-            if (kind == Twist::FlipUp && p.t > m_line.twists[m_twist].t + 1.5) { ++m_twist; continue; }
-            break;
-        }
+        if ((kind == Twist::FlipUp || kind == Twist::Mini) && late) { ++m_twist; continue; }
+        if ((flip && !steady) || !roomFor(kPortalReach) || (!quiet && !late)) break;
         ++m_twist;
         if (flip) m_flipPortal = p.t;
         portalPut(out, p, ids[kind], kPortalReach, 45, speed);
@@ -278,7 +292,9 @@ void LiveBuilder::tick(PlayerSample const& p, Step& out) {
                 float next = sign > 0 ? std::floor((foot - 1.5f) / kCell) * kCell
                                       : std::ceil((foot + 1.5f) / kCell) * kCell;
                 float gap = sign * (foot - next);
-                bool soon = until < 0.16 && until > 0.03 && !nextLong && !m_airTap && !(sign > 0 && foot > kTall);
+                bool const change = m_mode < m_line.modes.size() && hasTap && std::abs(m_line.modes[m_mode].t - m_line.taps[m_tap].t) < 0.01 && m_orbRun < 3;
+                // A click that changes gamemode is best taken in the air, on an orb inside the portal.
+                bool soon = until < 0.16 && until > 0.03 && !nextLong && !m_airTap && !(change && m_lifted) && !(sign > 0 && foot > kTall);
                 bool fellFar = sign * (m_lastSurface - next) >= m_drop * kCell - 1 && !(nextLong && until < 0.4);
                 bool leaving = sign < 0 ? next > kLane + kCell * 3.5f : m_lifted && next <= kLane - kCell * 3; // leaving the lane
                 // Upside down, jumps go towards the bottom of the map: only land where there is room.
@@ -319,7 +335,6 @@ void LiveBuilder::tick(PlayerSample const& p, Step& out) {
         if (surfaces && !p.ground) placeOrb(out, p, tap);
         else if (p.mode == Mode::Spider) {
             // Somewhere to teleport to, on the other side.
-            m_slabs = false;
             float from = std::round(foot / kCell) * kCell;
             int n = 3 + int(m_rng() % 4);
             if (sign < 0 && from - n * kCell < kLane - kCell * 4) n = 3; // not down onto the floor of the map
@@ -333,6 +348,9 @@ void LiveBuilder::tick(PlayerSample const& p, Step& out) {
             }
         } else if ((p.mode == Mode::Ufo || p.mode == Mode::Swing) && tap.dur >= kLongHold && !p.ground)
             placeOrb(out, p, tap);
+        else if ((p.mode == Mode::Ufo || p.mode == Mode::Ship) && std::abs(tap.t - m_markTime) < 0.02 && !p.ground)
+            // The orb inside the portal: throws the new gamemode off towards the lane.
+            put(out, (p.y > kLane + 50) != p.flipped ? id::OrbBlack : id::OrbYellow, p.x, p.y);
     } else if (m_armed && until <= 0) {
         if (m_down) press(out, p.t, false);
         press(out, p.t, true);

@@ -80,6 +80,14 @@ Timeline makeTimeline(Take const& take, Analysis const& song, double songStart, 
         return m;
     };
     std::mt19937 rng(cfg.seed);
+    // Nobody presses a number key exactly on the beat. The change happens with the click next to it,
+    // so the portal and the orb end up in the same place.
+    auto nearestTap = [&](double t, double reach) {
+        double best = t;
+        for (auto const& tap : out.taps) if (std::abs(tap.t - t) < reach) { reach = std::abs(tap.t - t); best = tap.t; }
+        return best;
+    };
+    for (auto& k : manual) if (k.mode != Mode::Auto) k.t = nearestTap(k.t, beat * 1.5);
     std::vector<ModeMark> marks;
     {
         // Gamemodes change where the song does: on whole bars, more often the tighter it gets.
@@ -114,7 +122,7 @@ Timeline makeTimeline(Take const& take, Analysis const& song, double songStart, 
             double at = a;
             // Never out of a wave though: coming out on a click sends everyone somewhere different.
             bool const fromWave = !marks.empty() && marks.back().mode == Mode::Wave;
-            if (!fromWave) for (auto const& tap : out.taps) if (std::abs(tap.t - a) < beat * 0.4) { at = tap.t - 0.02; break; }
+            if (!fromWave) at = nearestTap(a, beat * 1.1);
             marks.push_back({at, pick});
             a = b;
         }
@@ -129,7 +137,8 @@ Timeline makeTimeline(Take const& take, Analysis const& song, double songStart, 
     std::stable_sort(merged.begin(), merged.end(), [](ModeMark const& a, ModeMark const& b) { return a.t < b.t; });
     Mode current = Mode::Cube; // levels start as a cube
     for (auto const& m : merged) {
-        double t = clearOfHolds(m.t - 0.08, out.taps);
+        bool const onTap = std::any_of(out.taps.begin(), out.taps.end(), [&](Tap const& tap) { return std::abs(tap.t - m.t) < 1e-6; });
+        double t = onTap ? m.t : clearOfHolds(m.t, out.taps);
         while (!out.modes.empty() && out.modes.back().t >= t - 0.05) { // replaced before it took effect
             out.modes.pop_back();
             current = out.modes.empty() ? Mode::Cube : out.modes.back().mode;

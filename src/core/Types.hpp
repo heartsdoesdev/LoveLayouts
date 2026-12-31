@@ -27,7 +27,14 @@ struct Take {
     double end = 0;
 };
 
+// Half sizes of what actually hurts. The game replaces these with what it measures.
+struct Hitboxes {
+    float spikeW = 3, spikeH = 6;
+    float saw[3] = {12, 22, 33};
+};
+
 struct Settings {
+    Hitboxes hit;
     bool autoModes = true;
     bool autoSpeed = true;
     int fixedSpeed = 1;
@@ -51,6 +58,10 @@ struct Put {
     bool flipX = false;
     bool snap = false; // x, y is a cell centre: seat the object in the cell the way the editor does
     float scale = 1;
+    float wide = 1;  // stretched sideways by this much, so platforms can end exactly where they should
+    int edges = 0;   // blocks: which sides are on the outside of the shape (1 top, 2 right, 4 bottom, 8 left)
+    int group = 0;   // pieces of one structure share a number and always move together
+    int away = 0;    // which way is away from the path: 1 up, -1 down
     int base = 0; // the plain version of a restyled piece, 0 if it is one
 };
 
@@ -59,6 +70,7 @@ struct PlayerSample {
     float x = 0, y = 0;
     double vy = 0;
     float half = 15; // half the hitbox: smaller when mini
+    float box = 0;   // half of what spikes can hit, if known
     bool ground = false, flipped = false, dashing = false;
     Mode mode = Mode::Cube;
 };

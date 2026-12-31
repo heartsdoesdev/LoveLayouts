@@ -78,8 +78,9 @@ private:
     float m_lastSurface = kGround, m_landing = 0;
     bool m_hasLanding = false;
     int m_drop = 0, m_lastBeat = -1000000;
-    bool m_wasFlipped = false, m_slabs = false;
-    double m_airSince = 0, m_flippedSince = -9, m_flipPortal = -9, m_lastSteer = -9;
+    bool m_wasFlipped = false;
+    double m_airSince = 0, m_flippedSince = -9, m_flipPortal = -9, m_lastSteer = -9, m_markTime = -9;
+    float m_lastPortal = -1e6f;
     float m_roof = 0, m_floor = 0;
     int m_orbRun = 0, m_orbIndex = 0, m_orbPhrase = -1000;
     bool m_lifted = false, m_airTap = false;

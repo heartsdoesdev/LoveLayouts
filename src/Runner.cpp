@@ -40,6 +40,7 @@ void Runner::build(LevelEditorLayer* editor, Timeline line, Settings cfg, bool r
     m_report.taps = m_line.taps.size();
     m_rerolls = {};
     m_try = 0;
+    measureHazards();
     startBuild();
 }
 
@@ -50,6 +51,7 @@ void Runner::startBuild() {
     m_extra.clear();
     m_pass = 0;
     m_report.removed = 0;
+    m_report.window = 0;
     m_builder.emplace(m_line, m_cfg, m_rerolls);
     start(Phase::Build);
 }
@@ -87,6 +89,24 @@ void Runner::banner(std::string const& text) {
     if (m_banner) m_banner->setString(text.c_str());
 }
 
+// What spikes and saws really do in this version of the game, instead of taking it on trust.
+void Runner::measureHazards() {
+    auto size = [&](int id) -> CCSize {
+        std::vector<Put> one{Put{id, 0, 0}};
+        restyle(one, m_cfg, false);
+        auto obj = m_editor->createObject(one[0].id, {0, 3000}, true);
+        if (!obj) return {};
+        auto s = obj->getObjectRect().size;
+        if (obj->m_objectRadius > 0) s.width = s.height = obj->m_objectRadius * 2;
+        m_editor->removeObject(obj, true);
+        return s;
+    };
+    auto spike = size(id::Spike);
+    if (spike.width > 2 && spike.width < 30) m_cfg.hit.spikeW = spike.width / 2;
+    if (spike.height > 2 && spike.height < 30) m_cfg.hit.spikeH = spike.height / 2;
+    for (int i = 0; i < 3; ++i) if (auto s = size(id::Saw[i]); s.width > 8 && s.width < 100) m_cfg.hit.saw[i] = s.width / 2;
+}
+
 GameObject* Runner::create(Put const& put) {
     auto make = [&](int id) {
         CCPoint at{put.x, put.y + m_base};
@@ -106,6 +126,18 @@ GameObject* Runner::create(Put const& put) {
             if (obj) m_editor->removeObject(obj, true);
             obj = make(put.base);
         }
+    }
+    if (obj && obj->m_objectID != put.id) return obj; // the plain stand-in needs none of what follows
+    if (obj && put.base == id::Block) {
+        bool const sideways = put.rot == 90 || put.rot == 270;
+        // The straight outline is only a thin line. Seat it on the outer edge of its cell, wherever this version puts it.
+        if (float const thick = obj->getObjectRect().size.height; thick < 25) {
+            float const out = 15 - thick / 2, along = 15 * put.wide - thick / 2, y = put.y + m_base;
+            obj->setPosition(put.rot == 90 ? CCPoint{put.x + along, y} : put.rot == 270 ? CCPoint{put.x - along, y}
+                : CCPoint{put.x, y + (put.rot == 180 ? -out : out)});
+            obj->m_startPosition = obj->getPosition();
+            if (!sideways && put.wide != 1) obj->updateCustomScaleX(put.wide);
+        } else if (put.wide != 1) sideways ? obj->updateCustomScaleY(put.wide) : obj->updateCustomScaleX(put.wide);
     }
     if (obj && put.rot != 0) obj->setRotation(put.rot);
     if (obj && put.scale != 1) {
@@ -203,6 +235,11 @@ void Runner::stop() {
     m_editor->m_ignoreDamage = m_ignoreDamage;
 }
 
+void Runner::place(std::vector<Put> pieces) {
+    restyle(pieces, m_cfg, true);
+    for (auto const& p : pieces) if (auto obj = create(p)) m_objects.push_back({p, obj});
+}
+
 void Runner::ended() {
     stop();
     if (m_phase == Phase::Watch) return finish(false);
@@ -213,32 +250,32 @@ void Runner::ended() {
         m_temp.clear();
         m_path = m_builder->path();
         m_inputs = m_builder->inputs();
-        m_live = m_builder->puts();
-        m_extra = dress(m_path, m_live, m_line, m_cfg);
-        m_builder.reset();
-        for (auto const* list : {&m_live, &m_extra}) {
-            auto pieces = *list;
-            restyle(pieces, m_path, m_line, m_cfg);
-            for (size_t i = 0; i < pieces.size(); ++i)
-                if (auto obj = create(pieces[i])) m_objects.push_back({(*list)[i], obj});
+        auto made = dress(m_path, m_builder->puts(), m_inputs, m_line, m_cfg);
+        m_live = std::move(made.fixed);
+        m_extra = std::move(made.pieces);
+        if (auto& w = made.windows; !w.empty()) {
+            std::nth_element(w.begin(), w.begin() + ptrdiff_t(w.size() / 2), w.end());
+            m_report.window = w[w.size() / 2] * 1000.0 / 240;
         }
+        m_builder.reset();
+        place(m_live);
+        m_fixed = m_objects.size();
+        place(m_extra);
         return start(Phase::Check);
     }
 
     m_report.match = m_compared ? 100.0 * m_good / m_compared : 0;
-    size_t removed = cull(m_extra, m_hits);
-    if (removed) {
-        std::unordered_set<uint64_t> keep;
-        auto key = [](Put const& p) { return uint64_t(uint32_t(int(p.x))) << 32 | uint32_t(int(p.y)) << 12 | uint32_t(p.id); };
-        for (auto const* list : {&m_live, &m_extra}) for (auto const& p : *list) keep.insert(key(p));
-        std::erase_if(m_objects, [&](Placed& o) {
-            if (keep.contains(key(o.put))) return false;
-            m_editor->removeObject(o.object, true);
-            return true;
-        });
-        m_report.removed += removed;
-        if (++m_pass < 3) return start(Phase::Check);
-    } else if ((!m_hits.empty() || m_report.match < 97) && retry()) return;
+    // First move whatever got in the way back a little. Only drop it if that didn't help.
+    bool const drop = m_pass >= 2;
+    if (size_t const moved = m_hits.empty() || m_pass >= 4 ? 0 : relax(m_extra, m_hits, drop)) {
+        if (drop) m_report.removed += moved;
+        for (size_t i = m_fixed; i < m_objects.size(); ++i) m_editor->removeObject(m_objects[i].object, true);
+        m_objects.resize(m_fixed);
+        place(m_extra);
+        ++m_pass;
+        return start(Phase::Check);
+    }
+    if ((!m_hits.empty() || m_report.match < 97) && retry()) return;
     finish(false);
 }
 
