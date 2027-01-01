@@ -96,7 +96,22 @@ Timeline makeTimeline(Take const& take, Analysis const& song, double songStart, 
         for (auto const& tap : out.taps) if (std::abs(tap.t - t) < reach) { reach = std::abs(tap.t - t); best = tap.t; }
         return best;
     };
-    for (auto& k : manual) if (k.mode != Mode::Auto) k.t = nearestTap(k.t, beat * 1.5);
+    // Close enough to still be the moment that was meant, and never two of them on the same click.
+    // Pressed during a hold, it goes to whichever end of the hold is nearer.
+    for (size_t i = 0; i < manual.size(); ++i) {
+        auto& k = manual[i];
+        double const before = i ? manual[i - 1].t + .3 : 0, after = i + 1 < manual.size() ? (k.t + manual[i + 1].t) / 2 : 1e9;
+        double best = k.t, reach = std::min(.5, beat * 1.5);
+        bool inside = false;
+        for (auto const& tap : out.taps) if (k.t > tap.t - .03 && k.t < tap.end() + .02) { inside = true; reach = 1e9; }
+        for (auto const& tap : out.taps) for (double at : {tap.t, tap.end() + .02}) {
+            if (at != tap.t && !(k.t > tap.t - .03 && k.t < tap.end() + .02)) continue; // a release only counts for its own hold
+            if (at < before || (at > after && !inside) || std::abs(at - k.t) >= reach) continue;
+            reach = std::abs(at - k.t);
+            best = at;
+        }
+        k.t = std::max(best, before);
+    }
     // What real levels around this difficulty do. Your clicks still decide what is possible at all.
     Style const learned = library().style(cfg.difficulty);
     auto lean = [&](double own, double theirs) { return own + (theirs - own) * learned.trust; };
@@ -172,6 +187,9 @@ Timeline makeTimeline(Take const& take, Analysis const& song, double songStart, 
     for (auto const& m : merged) {
         bool const onTap = std::any_of(out.taps.begin(), out.taps.end(), [&](Tap const& tap) { return std::abs(tap.t - m.t) < 1e-6; });
         double t = onTap ? m.t : clearOfHolds(m.t, out.taps);
+        auto const isChosen = [&](ModeMark const& x) { return std::any_of(manual.begin(), manual.end(), [&](ModeMark const& k) { return k.mode == x.mode && k.mode != Mode::Auto && std::abs(k.t - x.t) < .7; }); };
+        // One that was asked for always gets its turn, however short.
+        if (!out.modes.empty() && out.modes.back().t >= t - 0.25 && isChosen(out.modes.back())) t = out.modes.back().t + .3;
         while (!out.modes.empty() && out.modes.back().t >= t - 0.05) { // replaced before it took effect
             out.modes.pop_back();
             current = out.modes.empty() ? Mode::Cube : out.modes.back().mode;
@@ -230,9 +248,10 @@ Timeline makeTimeline(Take const& take, Analysis const& song, double songStart, 
             double rank = (below + same / 2) / double(ranks.size());
             int theirs = 0;
             for (; theirs < 4 && (rank -= learned.speeds[size_t(theirs)]) > 0; ++theirs) {}
-            int const mix = int(std::lround(lean(want, theirs)));
+            int const mix = std::clamp(int(std::lround(lean(want, theirs))), std::max(0, speed - 2), std::min(4, speed + 2));
             if (mix != want) { want = mix; if (want != speed) { out.speeds.push_back({clearOfHolds(s.a - 0.08, out.taps), want}); speed = want; } continue; }
         }
+        want = std::clamp(want, speed - 2, speed + 2); // from the slowest straight to the fastest is a shock, not a drop
         if (want == speed) continue;
         // Only when the song really moves: small wobbles in loudness are no reason to change speed.
         double const edge[] = {0, 0.15, 0.5, 0.68, 0.85, 9};

@@ -84,6 +84,7 @@ public:
         heights();
         corridors();
         gates();
+        dashes();
         pillars();
         rails();
         scenery();
@@ -273,7 +274,11 @@ private:
                     if (p.id == id::Slope) {
                         float const edge = slopeEdge(p, ox, 0, q.x - h, q.x + h);
                         oy = above ? std::max(oy, q.y + h - edge) : std::min(oy, q.y - h - edge);
-                    } else oy = above ? std::max(oy, q.y + h + b.hh - b.y) : std::min(oy, q.y - h - b.hh - b.y);
+                    } else {
+                        // A player falls a few units within one tick, so a block this close to a landing would get touched first.
+                        float const v = p.id == id::Block && !isFlying(q.mode) ? std::max(h, boxOf(q) + 6) : h;
+                        oy = above ? std::max(oy, q.y + v + b.hh - b.y) : std::min(oy, q.y - v - b.hh - b.y);
+                    }
                 }
             }
         }
@@ -448,6 +453,21 @@ private:
             case 1: for (int i = 1; i < w - 1; ++i) body.push_back({id::Block, l + step * float(i), cy + back, 0, 0, false, wide}); break;
             case 2: body.push_back({id::Block, (d.from / 7) % 2 ? l : r, cy + back, 0, 0, false, wide}); break;
             default: body.push_back({id::Block, l, cy + back, 0, 0, false, wide}); body.push_back({id::Block, r, cy + back, 0, 0, false, wide});
+        }
+        if (w < 3) { // a landing of a block or two stands on something, instead of floating there as a lone square
+            float const mid = (d.left + d.right) / 2;
+            auto base = [&](int rows, int feet) {
+                Shape b;
+                for (int i = 1; i < rows; ++i) b.push_back({id::Block, mid, cy + back * float(i), 0, 0, false, w == 1 ? wide : 1.f});
+                for (int i = 0; i < feet; ++i) b.push_back({id::Block, mid + 30 * (float(i) - float(feet - 1) / 2), cy + back * float(rows), 0, 0, false, feet == 1 && w == 1 ? wide : 1.f});
+                return b;
+            };
+            bool const tall = m_look >= 2;
+            for (auto const& b : {base(tall ? 3 : 1, 3), base(tall ? 2 : 1, tall ? 1 : 3), base(2, 1), base(1, 1)}) {
+                if (std::any_of(b.begin(), b.end(), [](Part const& p) { return p.dy < kGround + 16; }) || !fits(b, 0, 0, 4) || !free(b, 8)) continue;
+                body = b;
+                break;
+            }
         }
         if (fits(body, 0, 0, 2) && free(body, 6)) s.insert(s.end(), body.begin(), body.end());
         place(outline(s), 0, 0, d.above, true);
@@ -780,7 +800,10 @@ private:
                 int const now = window(e, sign);
                 if (now <= m_target) continue;
                 struct Best { float score = 1e9f; Shape s; float x = 0, y = 0; bool above = false; } best;
-                bool const spiky = idea(p.t, 41, 3) > 0;
+                // A figure of four that repeats, so neighbours differ and the part still hangs together.
+                constexpr int figures[4][4] = {{1, 0, 1, 2}, {1, 1, 0, 2}, {0, 1, 2, 1}, {1, 0, 2, 0}};
+                int const turn = figures[idea(p.t, 41, 4)][size_t(nth + (sign > 0)) % 4];
+                bool const spiky = turn == 1, gear = turn == 2 && e.flying && p.mode != Mode::Wave;
                 // Real layouts are mostly rows of three blocks and up. Worth a little timing, but less the tighter it gets.
                 float const broad = std::min(1.1f, .1f + .07f * float(m_target));
                 auto attempt = [&](Shape const& s, float x, bool above, float bonus, float extra = 0) {
@@ -803,6 +826,7 @@ private:
                             attempt(band ? chevron(size, above) : wedge(size, above), x + shift, above, .3f * float(size));
                         }
                     if (p.mode == Mode::Wave && idea(p.t, 43, 3) == 0) attempt({{id::Saw[1], 0, 0}}, x, above, 2.f);
+                    if (gear) for (int size : {2, 1}) attempt({{id::Saw[size], 0, 0}}, x, above, broad * 5 + float(size));
                     for (int w : {6, 5, 4, 3, 2, 1}) for (float shift : {0.f, 15.f * float(w), -15.f * float(w)})
                         for (bool tips : {false, true}) // the section's own style first, the other if it's needed
                             attempt(island(w, above, sign < 0, tips || w == 1), x + shift, above, broad * float(w) + (tips == spiky ? 1.5f : 0.f)
@@ -836,6 +860,32 @@ private:
             return worst;
         }) < m_target) return;
         place(s, x, y, !above);
+    }
+
+    // A long dash is a straight line. Rows above and below turn it into a passage, one pair every two beats.
+    void dashes() {
+        for (size_t i = 0; i < m_path.size();) {
+            if (!m_path[i].dashing) { ++i; continue; }
+            size_t const from = i;
+            while (i < m_path.size() && m_path[i].dashing) ++i;
+            enter(m_path[from].t);
+            int n = 0;
+            for (double t = m_path[from].t + .3; t < m_path[i - 1].t - .25; t += m_line.beat * 2, ++n) {
+                size_t k = from;
+                while (k + 1 < i && m_path[k].t < t) ++k;
+                for (bool above : {false, true}) {
+                    bool done = false;
+                    for (int w : {5, 4, 3}) for (float shift : {0.f, 30.f, 60.f, 90.f}) { // a portal or orb may be in the way
+                        float const x = m_path[k].x + shift;
+                        Shape const s = island(w, above, n % 2 == 0, (n + above) % 2 == 0);
+                        float y;
+                        if (done || x + 90 > m_path[i - 1].x || !settle(s, x, above, std::max(m_margin, 20.f), y) || !fits(s, x, y, 14)) continue;
+                        place(s, x, y, above);
+                        done = true;
+                    }
+                }
+            }
+        }
     }
 
     // ---- the border ----
@@ -903,6 +953,11 @@ private:
                     s.push_back(r);
                 }
                 if (s.size() < 4) { if (since > 14) last[above] = c - 6; continue; }
+                if (s.size() > 6) { // ends in a cap as wide as the other islands
+                    Shape cap;
+                    for (float side : {-45.f, 45.f}) cap.push_back({id::Block, x + side, s.back().dy});
+                    if (std::all_of(cap.begin(), cap.end(), [&](Part const& p) { return clear(p, 0, 0, 34) && vacant(looks(p, 0, 0), 10); })) s.insert(s.end(), cap.begin(), cap.end());
+                }
                 s = outline(s);
                 bool const ground = !above && here->second <= kGround + 1;
                 if (!ground) for (int i : {0, 1}) s[size_t(i)].edges &= above ? ~1 : ~4; // grows out of the border

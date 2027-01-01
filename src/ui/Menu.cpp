@@ -259,6 +259,12 @@ void LoveMenu::run() {
     auto line = love::makeTimeline(p.take, p.song, p.songStart, p.cfg);
     bool realTime = p.watchBuild;
     this->onClose(nullptr);
+    { // what was asked for against what was planned, so the log can show where a gamemode went missing
+        std::string asked, planned;
+        for (auto const& m : p.take.modes) asked += fmt::format(" {}@{:.2f}", int(m.mode), m.t);
+        for (auto const& m : line.modes) planned += fmt::format(" {}@{:.2f}", int(m.mode), m.t);
+        log::info("gamemodes asked:{} | planned:{}", asked, planned);
+    }
     Runner::get().build(editor, std::move(line), p.cfg, realTime, [editor](Runner::Report r) {
         LoveMenu::open(editor);
         if (r.blocked > 0) return info("Something's in the way", fmt::format("Your level already has something around <cy>block {}</c> that the route runs into.\n<cp>Clear that spot, or use an empty level, and generate again.</c>", int(r.blocked / 30)));

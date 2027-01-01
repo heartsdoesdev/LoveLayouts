@@ -32,6 +32,9 @@ struct Sim {
         objs[int(std::floor(o.x / 30))].push_back(o);
     }
     template <class F> void around(F f) { int c = int(std::floor(p.x / 30)); for (int k = c - 2; k <= c + 2; ++k) if (auto it = objs.find(k); it != objs.end()) for (auto& o : it->second) f(o); }
+    bool portal(Put const& o, float hw, float hh) {
+        float const a = live ? 0 : std::abs(o.rot) * 3.14159f / 180;
+        return touch(o, hw * std::cos(a) + hh * std::sin(a), hh * std::cos(a) + hw * std::sin(a)); }
     bool touch(Put const& o, float hw, float hh) { return std::abs(o.x - p.x) < hw + p.half && std::abs(o.y - p.y) < hh + p.half; }
     double sg() { return p.flipped ? -1 : 1; }
     void press(bool d) {
@@ -50,10 +53,10 @@ struct Sim {
         });
         if (done) return;
         switch (p.mode) {
-            case Mode::Cube: if (p.ground) { p.vy = 603 * s; p.ground = false; } else ++wasted; break;
-            case Mode::Robot: if (p.ground) { p.vy = 330 * s; p.ground = false; robotT = .25; } else ++wasted; break;
+            case Mode::Cube: if (p.ground) { p.vy = 603 * s * (mini ? .8 : 1); p.ground = false; } else ++wasted; break;
+            case Mode::Robot: if (p.ground) { p.vy = 302 * s * (mini ? .8 : 1); p.ground = false; robotT = .25; } else ++wasted; break;
             case Mode::Ball: if (p.ground) { p.flipped = !p.flipped; p.vy = 180 * s; p.ground = false; } else ++wasted; break;
-            case Mode::Ufo: p.vy = 420 * s; p.ground = false; break;
+            case Mode::Ufo: p.vy = s * std::max(p.vy * s, mini ? 359. : 371.); p.ground = false; break;
             case Mode::Swing: p.flipped = !p.flipped; p.ground = false; break;
             case Mode::Spider: {
                 if (!p.ground) { ++wasted; break; }
@@ -68,22 +71,22 @@ struct Sim {
     }
     void step(double dt) {
         around([&](Put& o) {
-            for (int m = 1; m <= 8; ++m) if (o.id == id::portal(Mode(m)) && touch(o, 17, 43)) p.mode = Mode(m);
-            if (o.id == 10 && touch(o, 12, 37)) p.flipped = false;
-            if (o.id == 11 && touch(o, 12, 37)) p.flipped = true;
-            if (o.id == 101 && touch(o, 15, 45)) mini = true;
-            if (o.id == 99 && touch(o, 15, 45)) mini = false;
+            for (int m = 1; m <= 8; ++m) if (o.id == id::portal(Mode(m)) && portal(o, 17, 43)) p.mode = Mode(m);
+            if (o.id == 10 && portal(o, 12, 37)) p.flipped = false;
+            if (o.id == 11 && portal(o, 12, 37)) p.flipped = true;
+            if (o.id == 101 && portal(o, 15, 45)) mini = true;
+            if (o.id == 99 && portal(o, 15, 45)) mini = false;
             static double sp[] = {251.16, 311.58, 387.42, 468, 576};
-            for (int k = 0; k < 5; ++k) if (o.id == id::Speed[k] && touch(o, 15, 22)) speed = sp[k];
+            for (int k = 0; k < 5; ++k) if (o.id == id::Speed[k] && portal(o, 15, 22)) speed = sp[k];
             double pad = (isFlying(p.mode) ? .5 : 1.) * (o.id == 35 ? 864 : o.id == 140 ? 560 : o.id == 1332 ? 1050 : 0);
             if (pad && touch(o, 12, 3) && used.insert({o.x, o.y}).second) { p.vy = pad * sg(); p.ground = false; }
         });
         p.half = (mini ? 9.f : 15.f) * (p.mode == Mode::Spider ? .9f : 1.f); // the spider's hitbox is 27, not 30
         double s = sg(), g = 2794;
         if (p.mode == Mode::Wave) p.vy = (down ? 1 : -1) * s * speed * (p.half < 15 ? 2 : 1);
-        else if (p.mode == Mode::Ship) p.vy = std::clamp(p.vy + (down ? 1 : -1) * s * 1100 * dt, -400., 400.);
+        else if (p.mode == Mode::Ship) { double u = p.vy * s, k = mini ? 1.176 : 1; u += (down ? (u < 0 ? 1397 : 1118) : (u > 0 ? -1341 : -894)) * k * dt; p.vy = s * std::clamp(u, -345.6 * k, 432 * k); }
         else if (p.mode == Mode::Swing) p.vy = std::clamp(p.vy - s * 1300 * dt, -400., 400.);
-        else if (p.mode == Mode::Ufo) p.vy = std::clamp(p.vy - s * 1700 * dt, -420., 420.);
+        else if (p.mode == Mode::Ufo) { double u = p.vy * s, k = mini ? 1.175 : 1; u -= (u > 0 ? 1677 : 1118) * k * dt; p.vy = s * std::clamp(u, -345.6 * k, 432 * k); }
         else if (robotT > 0) robotT -= dt;
         else p.vy = std::clamp(p.vy - s * g * (p.mode == Mode::Ball ? .6 : 1) * dt, -1100., 1100.);
         if (p.dashing) p.vy = dash;
@@ -112,11 +115,12 @@ struct Sim {
         lifted |= p.y > 260; // from here on, the bottom of the map is out of bounds
         if (bad || p.y > 1500 || (lifted && p.y < 90 + keep + 1)) { if (firstHit < 0) firstHit = p.t; ++crashes; hits.push_back({p.x, p.y}); }
         if (p.y < 90 + keep) { p.y = 90 + keep; p.vy = 0; p.ground = !p.flipped; }
-        if (p.ground && down && p.mode == Mode::Cube) { p.vy = 603 * s; p.ground = false; }
+        if (p.ground && down && p.mode == Mode::Cube) { p.vy = 603 * s * (mini ? .8 : 1); p.ground = false; }
     }
 };
 
 static Analysis song(double bpm) { Analysis a; a.bpm = bpm; a.length = 90; a.energy.assign(400, .6f); return a; }
+static Analysis theSong();
 
 static int worstSecret = 0;
 // Longest stretch you could fly without going near the intended path.
@@ -156,12 +160,16 @@ static int stacked(std::vector<Put> const& a, std::vector<Put> const& b) {
     return n;
 }
 static std::map<int, std::vector<double>> allWindows;
+static std::vector<ModeMark> chosen; // number keys pressed in the scenario being run
+static double tempo = 140, downbeat = 0;
+static std::vector<float> loudness;
+static Analysis theSong() { auto a = song(tempo); a.firstBeat = downbeat; if (!loudness.empty()) a.energy = loudness; return a; }
 static int retries = 0, snags = 0, worstHeap = 0;
 static void run(char const* name, Mode m, std::vector<Tap> taps, double diff, bool strict = true, uint32_t seed = 1, int attempt = 0, Rerolls rerolls = {}) {
     if (char const* only = getenv("ONLY"); only && std::string(name).find(only) == std::string::npos) return;
     Settings cfg; cfg.seed = seed; cfg.difficulty = diff; cfg.autoModes = m == Mode::Auto;
-    Take t; t.taps = taps; if (m != Mode::Auto) t.modes = {{0, m}}; t.end = taps.back().end() + 1;
-    auto line = makeTimeline(t, song(140), 0, cfg);
+    Take t; t.taps = taps; if (m != Mode::Auto) t.modes = {{0, m}}; if (!chosen.empty()) t.modes = chosen; t.end = taps.back().end() + 1;
+    auto line = makeTimeline(t, theSong(), 0, cfg);
     LiveBuilder b(line, cfg, rerolls); Sim s; s.live = true; Step st; double const dt = 1 / 240.;
     while (!b.done(s.p.t)) { auto seen = s.p; if (wrongSize && seen.mode == Mode::Spider) seen.half /= .9f; b.tick(seen, st); for (auto& o : st.puts) s.add(o); for (bool d : st.input) s.press(d); s.step(dt); }
     size_t downs = std::count_if(b.inputs().begin(), b.inputs().end(), [](auto& i) { return i.down; });
@@ -195,6 +203,10 @@ static void run(char const* name, Mode m, std::vector<Tap> taps, double diff, bo
     if (!strict && (left || drift > 6)) { ++snags; return; } // the mod reports these to the player
     CHECK(left == 0, "%s: still %d crash ticks", name, left);
     CHECK(drift < 6, "%s: replay drifts %.1f", name, drift);
+    { size_t late = 0; std::string which; for (size_t k = 0; k < chosen.size(); ++k) { auto const& q = chosen[k]; if (q.mode == Mode::Auto || q.t > path.back().t - 1) continue;
+        double const until = k + 1 < chosen.size() ? chosen[k + 1].t : path.back().t; bool ok = false;
+        for (auto& w : path) if (w.t > q.t - 1 && w.t < std::min(until + .5, q.t + .9) && w.mode == q.mode) { ok = true; break; } if (!ok) { ++late; which += " " + std::to_string(int(q.mode)) + "@" + std::to_string(q.t); } }
+      if (!chosen.empty()) CHECK(late == 0, "%s: %zu of %zu chosen gamemodes missing or late:%s", name, late, chosen.size(), which.c_str()); }
     // Real waves have a wall on both sides most of the way. Ours have to as well.
     if (strict) { std::map<int, std::pair<bool, bool>> near; std::map<int, float> at; for (auto& w : path) if (w.mode == Mode::Wave) at[int(w.x / 30)] = w.y;
         for (auto& o : extra) if (o.id == 1 || o.id == id::Slope) for (int c = int((o.x - 12 * o.wide * o.scale) / 30); c <= int((o.x + 12 * o.wide * o.scale) / 30); ++c) if (auto it = at.find(c); it != at.end() && std::abs(o.y - it->second) < 190) (o.y > it->second ? near[c].first : near[c].second) = true;
@@ -268,7 +280,11 @@ static void retriesDiffer() {
     CHECK(same <= 2, "%d of 6 ship retries changed nothing", same);
 }
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc > 1) { // tempo, seed, difficulty, then "t <time> <length>", "m <time> <mode>", "e <n> <loudness>" and "b <first beat>"
+        std::vector<Tap> v; FILE* f = fopen(argv[1], "r"); double seed = 1, diff = .5, a, b; char c; if (!f || fscanf(f, "%lf %lf %lf", &tempo, &seed, &diff) != 3) return 1;
+        while (fscanf(f, " %c %lf %lf", &c, &a, &b) == 3) if (c == 't') v.push_back({a, b}); else if (c == 'e') loudness.push_back(float(b)); else if (c == 'b') downbeat = a; else chosen.push_back({a, Mode(int(b))});
+        flatDash = true; for (uint32_t k = 0; k < 6; ++k) run("take", Mode::Auto, v, diff, true, uint32_t(seed) + k); return fails > 0; }
     retriesDiffer();
     learning();
     for (double bpm : {90., 128., 140., 174.}) { // tempo detection on a synthetic beat
@@ -296,6 +312,9 @@ int main() {
     for (int m : {1, 5, 7}) { run(n[m], Mode(m), every(.25, .04, 100), .5); run(n[m], Mode(m), every(2, .06, 40), .5); }
     run("auto tight", Mode::Auto, human, .9); run("auto", Mode::Auto, human, .5); run("auto fast", Mode::Auto, every(.5, .05, 150), .8);
     run("ship holds", Mode::Ship, every(1.5, .28, 100), .5); run("wave holds", Mode::Wave, every(1, .21, 120), .5);
+    // Number keys, as quickly after one another as a person presses them, and a button held down to the end of the song.
+    { std::mt19937 k(9); for (uint32_t s = 1; s <= 6; ++s) { int last = 0; for (double at = 2 + (k() % 100) / 50.; at < 90; at += .8 + (k() % 700) / 100.) { int a; do a = 1 + int(k() % 8); while (a == last); chosen.push_back({at, Mode(a)}); last = a; } run("keys", Mode::Auto, human, s % 2 ? .5 : 1., true, s); chosen.clear(); } }
+    { auto v = human; v.resize(60); v.push_back({v.back().end() + .4, 9}); for (double d : {.5, 1.}) for (int m : {1, 2, 3, 5, 7}) run("long hold", Mode(m), v, d, false, 3); }
     flatDash = true; for (double d : {0., .5, 1.}) { run("ball dash", Mode::Ball, every(2, .5, 40), d); run("cube dash", Mode::Cube, every(2, .5, 40), d); run("auto dash", Mode::Auto, human, d); }
     wrongSize = true; for (double d : {0., .5, 1.}) run("spider size", Mode::Spider, human, d); wrongSize = false;
     nudge = 2; puts("-- with landing nudges"); for (double d : {0., .5, 1.}) { run("cube", Mode::Cube, human, d); run("robot", Mode::Robot, human, d); run("auto", Mode::Auto, human, d); } nudge = 0;

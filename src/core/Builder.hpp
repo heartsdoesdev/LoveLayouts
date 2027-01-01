@@ -72,7 +72,7 @@ private:
     struct Spot { float x, y, half = 15; };
     std::vector<Spot> m_trail;
     Spot m_pressSpot{-1e6f, 0}, m_dashFrom{0, 0};
-    int m_wavePhrase = -1, m_waveIndex = 0;
+    int m_wavePhrase = -1, m_waveIndex = 0, m_waveStep = 0;
     float m_raise = 0, m_lower = 0; // how much narrower the flying lane is, in blocks
     int m_dashOrb = -1; // which orb the current dash came from: -1 not dashing, -2 done with it
     std::vector<PlayerSample> m_path;

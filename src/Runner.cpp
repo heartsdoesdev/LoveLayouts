@@ -376,6 +376,12 @@ void Runner::finish(bool stopped) {
         m_editor->m_undoObjects->addObject(UndoObject::createWithArray(all, UndoCommand::Paste));
         m_editor->m_editorUI->updateButtons();
     }
+    if (phase == Phase::Check) {
+        std::string played;
+        int last = -1;
+        for (auto const& q : m_path) if (int(q.mode) != last) { last = int(q.mode); played += fmt::format(" {}@{:.2f}", last, q.t); }
+        log::info("gamemodes played:{}", played);
+    }
     m_report.objects = m_objects.size();
     m_report.stopped = stopped;
     if (auto done = std::exchange(m_done, nullptr)) done(m_report);

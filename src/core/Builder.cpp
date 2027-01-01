@@ -55,7 +55,11 @@ void LiveBuilder::placeOrb(Step& out, PlayerSample const& p, Tap const& tap) {
     ++m_orbRun;
     float const off = p.y - kLane; // above or below the lane
     if (tap.dur >= kLongHold) { // a dash dead straight is the dullest thing there is: tilt it back towards the lane
-        float const tilt = off > 20 ? 12.f : off < -20 ? -14.f : m_rng() % 2 ? 7.f : -7.f;
+        float tilt = off > 20 ? 12.f : off < -20 ? -14.f : m_rng() % 2 ? 7.f : -7.f;
+        // The longer the hold the flatter, or it ends up off the top of the map.
+        float const v = m_path.size() > 1 ? float((p.x - m_path[m_path.size() - 2].x) / std::max(1e-4, p.t - m_path[m_path.size() - 2].t)) : 311.f;
+        float const most = std::atan2(tilt < 0 ? std::max(40.f, 150.f - off) : std::max(40.f, 110.f + off), std::max(1.f, v * float(tap.dur))) * 180 / 3.14159265f;
+        tilt = std::clamp(tilt, -most, most);
         return put(out, Put{id::OrbDash, x, p.y, tilt});
     }
     if (p.mode == Mode::Ball || p.mode == Mode::Spider) return put(out, id::OrbBlue, x, p.y);
@@ -132,8 +136,12 @@ double LiveBuilder::flyHold(PlayerSample const& p, Tap const& tap) {
     // Where to be when the next click comes: a figure of four clicks that repeats, a little higher or lower each time.
     constexpr float figures[6][4] = {{0, 0, 0, 0}, {0, 1.5f, 3, 1.5f}, {0, 2, 0, 2}, {0, -1.5f, 0, 1.5f}, {0, 0, 2.5f, 2.5f}, {1, 2, 3, 0}};
     int const ph = phrase(p.t);
-    if (ph != m_wavePhrase) { m_wavePhrase = ph; m_waveIndex = 0; }
-    float const aim = kLane - kCell * (1.5f - m_raise * .5f) + kCell * figures[phraseChoice(m_ideas, ph, 27, 6)][m_waveIndex++ % 4];
+    // Fast clicks share a step of the figure, or the route would only ever tremble.
+    int const step = int(std::floor((p.t - m_line.origin) / (m_line.beat * (p.mode == Mode::Ship ? 2 : 1))));
+    if (ph != m_wavePhrase) { m_wavePhrase = ph; m_waveIndex = 0; m_waveStep = step; }
+    else if (step != m_waveStep) { m_waveStep = step; ++m_waveIndex; }
+    float const wide = p.mode == Mode::Ship ? 1.7f : 1.f;
+    float const aim = kLane - kCell * (1.5f - m_raise * .5f) + kCell * wide * figures[phraseChoice(m_ideas, ph, 27, 6)][m_waveIndex % 4];
     double const sign = p.flipped ? -1 : 1;
     // A ship answers slowly: half the time up and half down keeps it level, corrected for where it is and where it's heading.
     double const want = p.mode == Mode::Ship ? gap * (.5 + sign * (aim + 45 - p.y) / 420 - sign * p.vy / 1400) : (gap + sign * (aim - p.y) / v) / 2;
@@ -222,10 +230,9 @@ void LiveBuilder::portalPut(Step& out, PlayerSample const& p, int id, float reac
     // On a platform, portals stand on it rather than through it.
     if (p.ground && !p.dashing) y = p.flipped ? p.y + p.half - 45 : p.y - p.half + 45;
     m_lastPortal = p.x + reach;
-    float turn = float(-std::atan2(v, double(std::max(200.f, speed))) * 180 / 3.14159265);
-    for (int s : id::Speed) if (id == s) turn = 0; // a tilted one changes speed at a different moment each time
-    turn = std::abs(turn) < 20 ? 0 : std::round(std::clamp(turn, -60.f, 60.f) / 15) * 15;
-    put(out, Put{id, p.x + reach, y, turn});
+    // Always upright. A tilted portal reaches further once the level starts with it than it did when it was put down
+    // mid-run, so the player would change early and everything after it would shift.
+    put(out, Put{id, p.x + reach, y});
 }
 
 // An orb put down in the middle of a run doesn't always dash the way it is tilted, but the same orb does
