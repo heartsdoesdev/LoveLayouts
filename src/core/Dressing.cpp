@@ -7,8 +7,9 @@
 
 // The rules this follows:
 //   Every click gets a gate: islands placed so that clicking too early or too late runs into them.
-//   How much "too" is comes straight from the difficulty. Nothing is on the grid, because the grid
-//   is thirty units wide and a tight click is worth about three.
+//   How much "too" is comes straight from the difficulty. Heights are on the grid, as they are in nearly
+//   every real level, unless only something in between makes the click as tight as it has to be.
+//   Structures stand on the floor or hang from the ceiling where they can, and leave room to breathe.
 //   All islands come from one small vocabulary picked for the whole level, so it looks like one person made it.
 //   Nothing overlaps anything else.
 //   Only the wave gets slopes, because only the wave travels along them.
@@ -59,6 +60,7 @@ public:
         if (m_path.size() < 10) return std::move(m_out);
         centrePortals();
         for (auto const& o : m_out.fixed) reserve(o);
+        heights();
         platforms();
         lift();
         m_out.decks = std::move(m_decks);
@@ -68,6 +70,7 @@ public:
     void dress(Dressed& level) {
         if (m_path.size() < 10) return;
         m_decks = level.decks;
+        m_fixed = &level.fixed;
         for (auto const& o : level.fixed) {
             m_groups = std::max(m_groups, o.group);
             if (o.id != id::Block) { reserve(o); continue; }
@@ -83,8 +86,10 @@ public:
         }
         heights();
         corridors();
+        exits();
         gates();
         dashes();
+        legs();
         pillars();
         rails();
         scenery();
@@ -286,6 +291,11 @@ private:
         oy += above ? .05f : -.05f;
         return true;
     }
+    // The nearest height on the grid that is no closer to the path. Whole blocks line up with the platforms.
+    static float snapped(float y, bool above, float grid) {
+        float const off = grid > 20 ? 15.f : 0.f;
+        return (above ? std::ceil((y - off) / grid - .01f) : std::floor((y - off) / grid + .01f)) * grid + off;
+    }
     bool fits(Shape const& s, float ox, float oy, float gap) const {
         for (auto const& p : s) {
             auto const b = looks(p, ox, oy);
@@ -322,11 +332,11 @@ private:
     // A portal stands on a platform, never in it.
     void lift() {
         for (auto& o : m_out.fixed) {
-            bool portal = o.id == id::Mini || o.id == id::Big || o.id == id::GravityUp || o.id == id::GravityNormal;
-            for (int m = 1; m <= 8; ++m) portal |= o.id == id::portal(Mode(m));
+            bool portal = o.id == id::Mini || o.id == id::Big || o.id == id::GravityUp || o.id == id::GravityNormal, exit = false;
+            for (int m = 1; m <= 8; ++m) if (o.id == id::portal(Mode(m))) { portal = true; exit = !isFlying(Mode(m)); }
             if (!portal) continue;
             for (auto const& d : m_decks) {
-                if (o.x + 14 < d.left || o.x - 14 > d.right || std::abs(o.y - (d.above ? d.y + 15 : d.y - 15)) > 59) continue;
+                if (o.x + 14 < d.left || o.x - 14 > d.right || std::abs(o.y - (d.above ? d.y + 15 : d.y - 15)) > (exit ? 130 : 59)) continue; // nothing may slip through underneath where flying ends
                 float const y = d.above ? d.y - 45 : d.y + 45;
                 bool caught = true;
                 for (int c = col(o.x - 60); c <= col(o.x); ++c) if (auto it = m_at.find(c); it != m_at.end())
@@ -463,7 +473,10 @@ private:
                 return b;
             };
             bool const tall = m_look >= 2;
-            for (auto const& b : {base(tall ? 3 : 1, 3), base(tall ? 2 : 1, tall ? 1 : 3), base(2, 1), base(1, 1)}) {
+            // With the floor in reach a plain post goes all the way down, and needs no foot of its own.
+            bool const stands = !column(mid, cy + back, w == 1 ? wide : 1.f, d.above, 8, m_margin + 8).empty();
+            if (stands) { if (auto const b = base(1, 1); fits(b, 0, 0, 4) && free(b, 8)) body = b; }
+            if (body.empty()) for (auto const& b : {base(tall ? 3 : 1, 3), base(tall ? 2 : 1, tall ? 1 : 3), base(2, 1), base(1, 1)}) {
                 if (std::any_of(b.begin(), b.end(), [](Part const& p) { return p.dy < kGround + 16; }) || !fits(b, 0, 0, 4) || !free(b, 8)) continue;
                 body = b;
                 break;
@@ -721,6 +734,45 @@ private:
         (void)dir;
     }
 
+    // Where flying ends, a wall above and below the portal. Without it you could sail over the top of whatever comes next.
+    void exits() {
+        for (size_t i = 1; i < m_path.size(); ++i) {
+            if (!isFlying(m_path[i - 1].mode) || isFlying(m_path[i].mode)) continue;
+            enter(m_path[i].t);
+            float px = m_path[i].x, py = m_path[i].y;
+            for (auto const& o : *m_fixed) if (o.id == id::portal(m_path[i].mode) && std::abs(o.x - px) < 70) { px = o.x; py = o.y; break; }
+            for (bool above : {false, true}) {
+                float const dir = above ? 1.f : -1.f;
+                auto const& border = above ? m_high : m_low;
+                Shape best;
+                float missing = 1e9f;
+                for (float shift : {0.f, 15.f, -15.f, 30.f, -30.f, 45.f, 60.f, 75.f}) {
+                    float const x = px + shift;
+                    auto it = border.find(col(x));
+                    if (it == border.end()) continue;
+                    float end = it->second; // as far as the border reaches on either side, which needn't be the same
+                    for (int k = it->first - 5; k <= it->first + 3; ++k)
+                        if (auto q = border.find(k); q != border.end() && (q->second - end) * dir > 0) end = q->second;
+                    float const from = std::abs(shift) < 34 ? py + dir * 44 : m_path[i].y + dir * 20;
+                    Shape s;
+                    float holes = std::abs(shift) * .1f;
+                    for (float y = snapped(from + dir * 15, above, 30); (end - y) * dir > 0; y += dir * 30) {
+                        Part const b{id::Block, x, y};
+                        if (clear(b, 0, 0, 5) && vacant(looks(b, 0, 0), -1)) s.push_back(b); // close, however roomy the level: a gap here is a way out
+                        else holes += s.empty() ? 12.f : 40.f; // right at the portal a wall or platform may be doing the job already
+                    }
+                    if (s.empty() || holes >= missing) continue;
+                    missing = holes;
+                    best = s;
+                }
+                if (best.empty()) continue;
+                int const c = col(best[0].dx);
+                if (above) for (int k = c - 5; k <= c + 1; ++k) if (m_high.contains(k)) m_roof.insert(k);
+                place(outline(best), 0, 0, above);
+            }
+        }
+    }
+
     // ---- gates ----
     std::vector<Event> events() const {
         std::vector<Event> out;
@@ -803,20 +855,36 @@ private:
                 // A figure of four that repeats, so neighbours differ and the part still hangs together.
                 constexpr int figures[4][4] = {{1, 0, 1, 2}, {1, 1, 0, 2}, {0, 1, 2, 1}, {1, 0, 2, 0}};
                 int const turn = figures[idea(p.t, 41, 4)][size_t(nth + (sign > 0)) % 4];
-                bool const spiky = turn == 1, gear = turn == 2 && e.flying && p.mode != Mode::Wave;
+                bool const spiky = turn == 1, gear = turn == 2 && p.mode != Mode::Wave;
                 // Real layouts are mostly rows of three blocks and up. Worth a little timing, but less the tighter it gets.
                 float const broad = std::min(1.1f, .1f + .07f * float(m_target));
+                // A part is built from one or two shapes, used over and over. The next part gets others.
+                constexpr int widths[2][6] = {{3, 1, 4, 2, 3, 5}, {4, 1, 3, 5, 2, 4}};
+                int const mine = widths[e.flying][idea(p.t, 45, 6)];
+                float const again = 1.5f + .35f * float(m_target);
                 auto attempt = [&](Shape const& s, float x, bool above, float bonus, float extra = 0) {
                     float y;
-                    if (!settle(s, x, above, m_margin + extra, y) || !fits(s, x, y, m_space * .5f)) return;
-                    int const n = survives(e, sign, [&](Ghost const& g) {
-                        Contact worst = Miss;
-                        for (auto const& q : s) worst = std::max(worst, contact(q, x, y, g));
-                        return worst;
-                    });
-                    if (n >= now) return;
-                    float const score = float(std::max(n, m_target)) - bonus;
-                    if (score < best.score) best = {score, s, x, y, above};
+                    if (p.mode != Mode::Wave && s[0].id == id::Block && std::abs(s[0].dx + 15.f * float(mine - 1)) < 1) bonus += again;
+                    if (float(m_target) - bonus - 1.5f - .5f * float(m_target) >= best.score) return; // couldn't win even if it were perfect
+                    if (!settle(s, x, above, m_margin + extra, y)) return;
+                    float const exact = y;
+                    bool const blocks = p.mode != Mode::Wave && s[0].id == id::Block;
+                    for (float grid : {30.f, 15.f, 0.f}) {
+                        if (grid > 0 && !blocks) continue;
+                        float const neat = (grid > 20 ? 1 : grid > 0 ? .7f : 0) * (1.5f + .5f * float(m_target));
+                        if (float(m_target) - bonus - neat >= best.score) break;
+                        y = grid > 0 ? snapped(exact, above, grid) : exact;
+                        if (!fits(s, x, y, m_space * .5f)) continue;
+                        int const n = survives(e, sign, [&](Ghost const& g) {
+                            Contact worst = Miss;
+                            for (auto const& q : s) worst = std::max(worst, contact(q, x, y, g));
+                            return worst;
+                        });
+                        if (n >= now) continue;
+                        float const score = float(std::max(n, m_target)) - bonus - neat;
+                        if (score < best.score) best = {score, s, x, y, above};
+                        if (n <= m_target) break; // can't get any better than this
+                    }
                 };
                 for (int step = 6; e.at + step <= e.limit; step += 9) for (bool above : {false, true}) {
                     float const x = m_path[e.at + step].x;
@@ -838,7 +906,9 @@ private:
                 if (best.score > 1e8f) continue;
                 place(best.s, best.x, best.y, best.above);
                 m_gates.push_back({best.x, best.y, best.above, e.flying});
-                this->partner(e, best.s, best.x, best.above);
+                if (e.flying && p.mode != Mode::Wave) tower(best.s, best.x, best.y, best.above);
+                // Facing pairs are an idea of their own, for some phrases. Elsewhere one side is enough.
+                if (idea(p.t, 44, e.flying ? 2 : 4) == 0) this->partner(e, best.s, best.x, best.above);
             }
         }
     }
@@ -853,13 +923,103 @@ private:
             else p.edges = (p.edges & 10) | (p.edges & 1 ? 4 : 0) | (p.edges & 4 ? 1 : 0);
         }
         float y;
-        if (!settle(s, x, !above, std::max(m_margin + 4, 14.f), y) || !fits(s, x, y, m_space * .5f)) return;
+        if (!settle(s, x, !above, std::max(m_margin + 4, 14.f), y)) return;
+        if (m_path[e.at].mode != Mode::Wave) y = snapped(y, !above, 30);
+        if (!fits(s, x, y, m_space * .5f)) return;
         for (int sign : {1, -1}) if (survives(e, sign, [&](Ghost const& g) {
             Contact worst = Miss;
             for (auto const& q : s) worst = std::max(worst, contact(q, x, y, g));
             return worst;
         }) < m_target) return;
         place(s, x, y, !above);
+        if (e.flying && m_path[e.at].mode != Mode::Wave) tower(s, x, y, !above);
+    }
+
+    // A column of whole blocks from just behind (x, y) to the floor or ceiling. Empty when something is in the way,
+    // when it would be taller than it should, or when it wouldn't come out even.
+    Shape column(float x, float y, float wide, bool above, int most, float m) const {
+        auto const& border = above ? m_high : m_low;
+        float const dir = above ? 1.f : -1.f, hw = 15 * wide;
+        auto a = border.find(col(x - hw + 1)), b = border.find(col(x + hw - 1));
+        if (a == border.end() || b == border.end() || a->second != b->second || (above && !m_roof.contains(a->first))) return {};
+        float const rows = (a->second - (y + dir * 15)) * dir / 30;
+        int const n = int(std::lround(rows));
+        if (n < 1 || n > most || std::abs(rows - float(n)) > .05f) return {};
+        Shape s;
+        for (int i = 1; i <= n; ++i) {
+            Part const q{id::Block, x, y + dir * 30 * float(i), 0, 10, false, wide};
+            auto const b2 = looks(q, 0, 0);
+            if (!clear(q, 0, 0, m) || !vacant({b2.x, b2.y + dir * 2, b2.hw, b2.hh - 2}, 0)) return {};
+            // Not right alongside something else either.
+            if (i > 1 && !vacant({b2.x, b2.y + dir * 2, b2.hw + 12, b2.hh - 2}, 0)) return {};
+            s.push_back(q);
+        }
+        return s;
+    }
+    // In flying parts an island grows out of the floor or the ceiling where it can.
+    void tower(Shape const& s, float x, float y, bool above) {
+        float const dir = above ? 1.f : -1.f;
+        float deep = -1e9f;
+        for (auto const& q : s) if (q.id == id::Block) deep = std::max(deep, q.dy * dir);
+        std::vector<Part> ends;
+        for (auto const& q : s) if (q.id == id::Block && std::abs(q.dy * dir - deep) < 1) ends.push_back(q);
+        if (ends.empty()) return;
+        std::sort(ends.begin(), ends.end(), [](Part const& a, Part const& b) { return a.dx < b.dx; });
+        std::vector<Part> use;
+        if (ends.size() <= 2) use = ends;
+        else if (m_look % 2) use = {ends.front(), ends.back()};
+        else use = ends.size() % 2 ? std::vector<Part>{ends[ends.size() / 2]} : std::vector<Part>{ends[ends.size() / 2 - 1], ends[ends.size() / 2]};
+        Shape all;
+        for (auto const& q : use) {
+            auto const c = column(x + q.dx, y + q.dy, q.wide, above, 12, m_margin + 8);
+            if (c.empty()) return;
+            all.insert(all.end(), c.begin(), c.end());
+        }
+        if (use.size() == 2 && std::abs(use[1].dx - use[0].dx) < 31) for (auto& q : all) q.edges = q.dx < x + (use[0].dx + use[1].dx) / 2 ? 8 : 2;
+        place(all, 0, 0, above);
+        m_towers.push_back({x, y, above, true});
+    }
+
+    // Platforms stand on the floor: one post under a small one, a pair under a wide one.
+    void legs() {
+        for (auto const& d : m_decks) {
+            auto const& p = m_path[size_t(d.from)];
+            if (p.mode == Mode::Wave || d.right - d.left > 30 * 14) continue;
+            enter(p.t);
+            float const dir = d.above ? 1.f : -1.f, cy = d.y + dir * 15;
+            // The deepest block the platform has in each of its columns.
+            std::map<int, Put const*> deep;
+            int group = -1;
+            for (auto const& o : *m_fixed) if (o.id == id::Block && std::abs(o.y - cy) < 1 && o.x > d.left - 1 && o.x < d.right + 1) { group = o.group; break; }
+            if (group < 0) continue;
+            for (auto const& o : *m_fixed) if (o.id == id::Block && o.group == group) {
+                auto& q = deep[int(std::lround(o.x))];
+                if (!q || (o.y - q->y) * dir > 0) q = &o;
+            }
+            std::vector<Put const*> all;
+            for (auto const& [x, o] : deep) all.push_back(o);
+            float most = -1e9f;
+            for (auto o : all) most = std::max(most, o->y * dir);
+            std::vector<Put const*> feet;
+            for (auto o : all) if (std::abs(o->y * dir - most) < 1) feet.push_back(o);
+            if (feet.empty()) continue;
+            size_t const n = feet.size();
+            std::vector<std::vector<Put const*>> plans;
+            if (n >= 4 && m_look != 1) plans.push_back({feet[m_look == 0 ? 1 : 0], feet[n - (m_look == 0 ? 2 : 1)]});
+            plans.push_back({feet[n / 2]});
+            if (n >= 2) { plans.push_back({feet[0]}); plans.push_back({feet[n - 1]}); }
+            for (auto const& plan : plans) {
+                Shape s;
+                for (auto o : plan) {
+                    auto const c = column(o->x, o->y, o->wide, d.above, 8, m_margin + 8);
+                    if (c.empty()) { s.clear(); break; }
+                    s.insert(s.end(), c.begin(), c.end());
+                }
+                if (s.empty()) continue;
+                place(s, 0, 0, d.above);
+                break;
+            }
+        }
     }
 
     // A long dash is a straight line. Rows above and below turn it into a passage, one pair every two beats.
@@ -879,7 +1039,9 @@ private:
                         float const x = m_path[k].x + shift;
                         Shape const s = island(w, above, n % 2 == 0, (n + above) % 2 == 0);
                         float y;
-                        if (done || x + 90 > m_path[i - 1].x || !settle(s, x, above, std::max(m_margin, 20.f), y) || !fits(s, x, y, 14)) continue;
+                        if (done || x + 90 > m_path[i - 1].x || !settle(s, x, above, std::max(m_margin, 20.f), y)) continue;
+                        y = snapped(y, above, 15);
+                        if (!fits(s, x, y, 14)) continue;
                         place(s, x, y, above);
                         done = true;
                     }
@@ -890,12 +1052,19 @@ private:
 
     // ---- the border ----
     void heights() {
-        float const room = (8.f + (6.5f - 8.f) * m_d) * kCell;
         std::map<int, std::vector<int>> phrases;
         for (auto const& [c, all] : m_at) phrases[int(std::floor((all.front().t - m_line.origin) / (m_line.beat * 8)))].push_back(c);
         for (auto const& [ph, cols] : phrases) {
             float lo = 1e9f, hi = -1e9f;
-            for (int c : cols) { lo = std::min(lo, m_edge[c].first); hi = std::max(hi, m_edge[c].second); }
+            // A cube or ball can't fly away, so its floor is close and it only gets a ceiling where it walks on one.
+            bool flying = false, flipped = false;
+            for (int c : cols) {
+                lo = std::min(lo, m_edge[c].first);
+                hi = std::max(hi, m_edge[c].second);
+                for (auto const& p : m_at[c]) { flying |= isFlying(p.mode); flipped |= p.flipped || p.mode == Mode::Spider; }
+            }
+            float const room = (flying ? 6.f + (5.f - 6.f) * m_d : 4.f) * kCell;
+            if (flying || flipped) m_roof.insert(cols.begin(), cols.end());
             for (int c : cols) {
                 m_low[c] = std::max(kGround, std::floor((lo - room) / kCell) * kCell);
                 m_high[c] = std::ceil((hi + room) / kCell) * kCell;
@@ -908,7 +1077,7 @@ private:
             auto const& h = above ? m_high : m_low;
             float before = -1;
             for (auto const& [c, y] : h) {
-                if (above && c < start + 14 && !m_walled.contains(c)) continue;
+                if (above && ((c < start + 14 && !m_walled.contains(c)) || !m_roof.contains(c))) { before = -1; continue; }
                 float const x = c * kCell + 15, out = above ? 30.f : -30.f;
                 Shape s;
                 bool const ground = !above && y <= kGround + 1;
@@ -923,6 +1092,16 @@ private:
                     && !(before >= 0 && std::abs(before - y) > 1)) s.push_back(spike);
                 before = y;
                 // Steps can meet the spike of the column before: whatever is there already wins.
+                // A block that only overlaps in part shrinks to what is left, because even a slit is a way out for a wave.
+                for (auto& p : s) if (p.id == id::Block && !vacant(looks(p, 0, 0), -1)) {
+                    bool done = false;
+                    for (float wide : {.84f, .67f, .5f, .34f, .17f}) for (float dir : {-1.f, 1.f}) {
+                        Part q = p;
+                        q.wide = wide;
+                        q.dx += dir * 15 * (1 - wide);
+                        if (!done && vacant(looks(q, 0, 0), -1)) { p = q; done = true; }
+                    }
+                }
                 std::erase_if(s, [&](Part const& p) { return !vacant(looks(p, 0, 0), -1) || !clear(p, 0, 0, 3); });
                 if (!s.empty()) place(s, 0, 0, above);
             }
@@ -939,6 +1118,7 @@ private:
             for (bool above : {false, true}) {
                 int const since = c - last[above];
                 if (since < 9) continue;
+                if (std::any_of(m_towers.begin(), m_towers.end(), [&](Gate const& g) { return g.above == above && std::abs(col(g.x) - c) < 7; })) continue;
                 auto const& border = above ? m_high : m_low;
                 auto here = border.find(c), next = border.find(c + 1);
                 if (here == border.end() || next == border.end() || here->second != next->second) continue;
@@ -981,17 +1161,25 @@ private:
             for (int k = c - 3; k <= c + 3; ++k) if (auto e = m_edge.find(k); e != m_edge.end()) { lo = std::min(lo, e->second.first); hi = std::max(hi, e->second.second); }
             if (lo > 1e8f || lo < kGround + 60) continue;
             int const plan = idea(t, 51, 3);
+            bool const wave = it->mode == Mode::Wave, flying = isFlying(it->mode);
             enter(t);
             for (bool above : {false, true}) {
                 int const turn = (n + (above ? 2 : 0)) % 4; // four steps, then the same again
                 Shape s;
-                if (turn == 0) s = island(plan == 0 ? 4 : 3, above, false, true);
-                else if (turn == 2) s = plan == 1 ? Shape{{id::Saw[2], 0, 0}} : saws(above, plan == 2);
-                else if (turn == 1) s = island(2, above, false, plan == 2);
-                else s = island(1, above, false, true);
+                if (wave) { // nothing outside of its walls, saws where it has none
+                    if (turn % 2 || m_walled.contains(c) || m_walled.contains(c - 3) || m_walled.contains(c + 3)) continue;
+                    s = plan == 1 ? Shape{{id::Saw[2], 0, 0}} : saws(above, plan == 2);
+                } else if (flying) { // saws in the open, between the towers
+                    if (turn != 0) continue;
+                    s = plan == 1 ? Shape{{id::Saw[2], 0, 0}} : saws(above, plan == 2);
+                } else { // one thing at a time: a hanging block, or saws in the air
+                    if (turn != 0 || (!above && plan != 2)) continue;
+                    s = above && plan == 0 ? island(1, above, false, true, false) : plan == 1 ? Shape{{id::Saw[1], 0, 0}} : saws(above, n % 8 < 4);
+                }
                 float const x = it->x;
                 for (float extra : {0.f, 20.f, 40.f}) {
-                    float const y = above ? hi + near_ + extra : lo - near_ - extra;
+                    float y = above ? hi + near_ + extra : lo - near_ - extra;
+                    if (!wave) y = snapped(y, above, 30);
                     auto const low = m_low.find(c), high = m_high.find(c);
                     if (low == m_low.end() || y - 50 < low->second + 24 || y + 50 > high->second - 24) continue;
                     if (!fits(s, x, y, gap)) continue;
@@ -1024,7 +1212,9 @@ private:
     std::set<int> m_walled; // columns where walls follow a wave on both sides
     std::set<std::pair<int, int>> m_cells;
     std::vector<Deck> m_decks;
-    std::vector<Gate> m_gates;
+    std::vector<Gate> m_gates, m_towers;
+    std::set<int> m_roof; // columns that have a ceiling
+    std::vector<Put> const* m_fixed = nullptr;
     Dressed m_out;
 };
 }

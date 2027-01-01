@@ -133,8 +133,11 @@ static int secretWay(std::vector<PlayerSample> const& path, std::vector<Put> con
     for (auto& p : path) { int c = cell(p.x); auto [it, fresh] = lane.insert({c, {p.y, p.y}}); it->second = {std::min(it->second.first, p.y), std::max(it->second.second, p.y)}; if (isFlying(p.mode)) flying.insert(c); }
     int worst = 0, lo = lane.begin()->first + 50, hi = lane.rbegin()->first - 10;
     // Only what can be got to from the path counts: behind a closed wall there may be all the room in the world.
-    std::set<std::pair<int, int>> reach; std::vector<std::pair<int, int>> from; for (auto& [x, e] : lane) for (int y = cell(e.first); y <= cell(e.second); ++y) if (reach.insert({x, y}).second) from.push_back({x, y});
-    while (!from.empty()) { auto [x, y] = from.back(); from.pop_back(); for (auto [dx, dy] : {std::pair{1, 0}, {0, 1}, {0, -1}}) { int u = x + dx, v = y + dy; if (v * q < 90 || v * q > 1400 || !lane.contains(u) || solid.contains({u, v}) || !reach.insert({u, v}).second) continue; from.push_back({u, v}); } }
+    // Whoever goes through the portal at the end of a flying part is done flying.
+    std::set<std::pair<int, int>> done; for (size_t i = 1; i < path.size(); ++i) if (isFlying(path[i - 1].mode) && !isFlying(path[i].mode)) for (auto* l : {&a, &b}) for (auto& o : *l)
+        if (o.id == id::portal(path[i].mode) && std::abs(o.x - path[i].x) < 70) for (int x = cell(o.x - 5); x <= cell(o.x + 5) + 1; ++x) for (int y = cell(o.y - 45 - (path[i - 1].mode == Mode::Wave ? 5 : 15)); y <= cell(o.y + 45 + (path[i - 1].mode == Mode::Wave ? 5 : 15)); ++y) done.insert({x, y});
+    std::set<std::pair<int, int>> reach; std::vector<std::pair<int, int>> from; for (auto& [x, e] : lane) if (flying.contains(x)) for (int y = cell(e.first); y <= cell(e.second); ++y) if (reach.insert({x, y}).second) from.push_back({x, y});
+    while (!from.empty()) { auto [x, y] = from.back(); from.pop_back(); for (auto [dx, dy] : {std::pair{1, 0}, {0, 1}, {0, -1}}) { int u = x + dx, v = y + dy; if (v * q < 90 || v * q > 1400 || !lane.contains(u) || done.contains({u, v}) || solid.contains({u, v}) || !reach.insert({u, v}).second) continue; from.push_back({u, v}); } }
     auto open = [&](int x, int y) { auto it = lane.find(x); if (x < lo || x > hi || it == lane.end() || y * q < 90 || y * q > 1100) return false;
         return (y * q < it->second.first - 80 || y * q > it->second.second + 80) && !solid.contains({x, y}) && reach.contains({x, y}); };
     for (int c : flying) for (int y = 6; y < 74; ++y) { if (y * q < lane[c].first - 110 || y * q > lane[c].second + 110 || !open(c, y) || !seen.insert({c, y}).second) continue;
@@ -236,7 +239,7 @@ static void run(char const* name, Mode m, std::vector<Tap> taps, double diff, bo
             v.step(dt); } }
     std::sort(windows.begin(), windows.end()); double const mid = windows.empty() ? 0 : windows[windows.size() / 2];
     if (strict) allWindows[int(diff * 100)].push_back(mid);
-    int const secret = secretWay(path, made.fixed, extra), heap = stacked(made.fixed, extra); worstSecret = std::max(worstSecret, secret); worstHeap = std::max(worstHeap, heap);
+    int const secret = secretWay(path, made.fixed, extra), heap = stacked(made.fixed, extra); CHECK(secret < 30, "%s: a way round of %d blocks", name, secret); worstSecret = std::max(worstSecret, secret); worstHeap = std::max(worstHeap, heap);
     auto planned = made.windows; std::sort(planned.begin(), planned.end());
     std::printf("%-10s d%.2f | planned %3.0f | click window %3.0f ms (tightest quarter %3.0f) | skip=death %3d%% | way round %2d | stacked %d | objects %4zu + %4zu | moved %zu drift %.1f build %d\n", name, diff, planned.empty() ? 0. : planned[planned.size() / 2] * dt * 1000, mid, windows.empty() ? 0 : windows[windows.size() / 4],
         tried ? 100 * needed / tried : 0, secret, heap, made.fixed.size(), extra.size(), moved, drift, buildHits);
