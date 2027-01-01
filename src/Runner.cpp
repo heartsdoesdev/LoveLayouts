@@ -21,6 +21,10 @@ static PlayerSample sample(PlayerObject* p, double t) {
     s.mode = p->m_isShip ? Mode::Ship : p->m_isBird ? Mode::Ufo : p->m_isBall ? Mode::Ball
         : p->m_isDart ? Mode::Wave : p->m_isRobot ? Mode::Robot : p->m_isSpider ? Mode::Spider
         : p->m_isSwing ? Mode::Swing : Mode::Cube;
+    if (s.mode == Mode::Spider) { // smaller than the rest, 27 instead of 30
+        float const real = p->getObjectRect().size.height / 2, usual = s.half * .9f;
+        s.half = std::abs(real - usual) < 1.2f ? real : usual;
+    }
     return s;
 }
 
@@ -69,7 +73,7 @@ void Runner::start(Phase phase) {
     m_input = m_sample = m_good = m_compared = 0;
     m_hits.clear();
     m_snag = -1;
-    m_lifted = m_strayed = false;
+    m_lifted = m_strayed = m_drifted = false;
     m_real.clear();
     m_ending = false;
     m_ignoreDamage = m_editor->m_ignoreDamage;
@@ -147,7 +151,14 @@ GameObject* Runner::create(Put const& put) {
         }
     }
     if (!obj) return nullptr;
-    if (put.rot != 0) obj->setRotation(put.rot);
+    if (put.rot != 0) {
+        obj->setRotation(put.rot);
+        // Dash orbs go by the angle they had when the run began. This one arrives later, so tell it now.
+        if (put.id == id::OrbDash) {
+            obj->m_startRotationX = obj->m_startRotationY = put.rot;
+            obj->updateStartValues();
+        }
+    }
     if (put.wide != 1 && !(put.id == id::Line && (put.rot == 90 || put.rot == 270))) obj->updateCustomScaleX(put.wide);
     if (obj && put.scale != 1) {
         obj->updateCustomScaleX(put.scale);
@@ -203,6 +214,11 @@ void Runner::step() {
         while (m_sample + 1 < m_path.size() && m_path[m_sample + 1].t <= now + 1e-6) ++m_sample;
         if (m_phase == Phase::Settle) m_real.push_back(p);
         ++m_compared;
+        if (!m_drifted && std::abs(m_path[m_sample].y - p.y) > 2) {
+            m_drifted = true;
+            log::info("drifts at {:.2f}s: wanted {:.0f},{:.1f} dashing {}, got {:.0f},{:.1f} dashing {}, mode {} half {:.1f}", now,
+                m_path[m_sample].x, m_path[m_sample].y, m_path[m_sample].dashing, p.x, p.y, p.dashing, int(p.mode), p.half);
+        }
         if (std::abs(m_path[m_sample].y - p.y) < 12 && std::abs(m_path[m_sample].x - p.x) < 12) ++m_good;
         else {
             if (!m_strayed) log::info("strays at {:.2f}s: wanted {:.0f},{:.1f} vy {:.1f} mode {} ground {}, got {:.0f},{:.1f} vy {:.1f} mode {} ground {}", now,

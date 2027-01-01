@@ -140,7 +140,8 @@ bool LiveBuilder::waveSoon(PlayerSample const& p) const {
 // Keep them in the lane with things you'd find in a level: ledges, pads, gravity portals.
 void LiveBuilder::steer(Step& out, PlayerSample const& p, double until) {
     bool const wave = p.mode == Mode::Wave;
-    float const low = kLane - kCell * (wave ? 4.f : 2.5f), high = kLane + kCell * (wave ? 6.f : 3.5f);
+    // Flying leaves nothing to chance, so a retry would go exactly the same way unless the lane itself moves.
+    float const low = kLane - kCell * ((wave ? 4.f : 2.5f) - m_raise), high = kLane + kCell * ((wave ? 6.f : 3.5f) - m_lower);
     bool const settled = p.t - m_portalAt > 0.25 && p.t - m_lastSteer > 0.55;
     bool const markSoon = m_mode < m_line.modes.size() && m_line.modes[m_mode].t - p.t < 0.3;
     if (wave) {
@@ -197,12 +198,31 @@ void LiveBuilder::portalPut(Step& out, PlayerSample const& p, int id, float reac
     put(out, Put{id, p.x + reach, y, turn});
 }
 
+// An orb put down in the middle of a run doesn't always dash the way it is tilted, but the same orb does
+// once the level starts with it. Record the way the player really went, so every later run goes there too.
+void LiveBuilder::learnDash(PlayerSample const& p) {
+    if (!p.dashing) { m_dashOrb = -1; return; }
+    if (m_dashOrb == -1) {
+        m_dashOrb = -2;
+        for (size_t i = m_puts.size(); i-- > 0 && m_puts[i].x > p.x - 90;)
+            if (m_puts[i].id == id::OrbDash && std::abs(m_puts[i].x - p.x) < 60) { m_dashOrb = int(i); break; }
+        m_dashFrom = {p.x, p.y};
+    } else if (m_dashOrb >= 0 && p.x - m_dashFrom.x > 18) {
+        auto& orb = m_puts[size_t(m_dashOrb)];
+        float const real = -std::atan2(p.y - m_dashFrom.y, p.x - m_dashFrom.x) * 180 / 3.14159265f;
+        if (std::abs(real - orb.rot) > 2) orb.rot = std::abs(real) < 1 ? 0.f : real;
+        m_dashOrb = -2;
+    }
+}
+
 void LiveBuilder::tick(PlayerSample const& p, Step& out) {
     out.puts.clear();
     out.input.clear();
     for (auto const& list = m_rerolls.list(); m_reroll < list.size() && p.t >= list[m_reroll].first; ++m_reroll) {
         m_rng.seed(m_cfg.seed + 7919 * list[m_reroll].second);
         m_ideas = m_cfg.seed + 104729 * list[m_reroll].second; // new ideas from here on, not just new dice
+        m_raise = float(list[m_reroll].second % 3);      // 1, 2, 0, 1, ...
+        m_lower = float(list[m_reroll].second / 3 % 2);
         replan(p.t);
     }
     float const speed = m_path.empty() || p.t <= m_path.back().t
@@ -213,6 +233,7 @@ void LiveBuilder::tick(PlayerSample const& p, Step& out) {
             m_trail.push_back({p.x, p.y - (d > 0 ? k : -k), p.half});
     m_trail.push_back({p.x, p.y, p.half});
     m_path.push_back(p);
+    learnDash(p);
     float const sign = p.flipped ? -1.f : 1.f;
     float const foot = p.y - sign * p.half;
 
@@ -265,7 +286,7 @@ void LiveBuilder::tick(PlayerSample const& p, Step& out) {
         constexpr int ids[] = {id::GravityUp, id::GravityNormal, id::Mini, id::Big};
         auto kind = m_line.twists[m_twist].kind;
         bool const flip = kind == Twist::FlipUp || kind == Twist::FlipDown, late = p.t > m_line.twists[m_twist].t + 1.5;
-        if (kind == Twist::Big && p.half > 14) { ++m_twist; continue; } // never went mini
+        if (kind == Twist::Big && p.half > 12) { ++m_twist; continue; } // never went mini
         if (flip && p.flipped == (kind == Twist::FlipUp)) { ++m_twist; continue; } // already that way
         if ((kind == Twist::FlipUp || kind == Twist::Mini) && late) { ++m_twist; continue; }
         if ((flip && !steady) || !roomFor(kPortalReach) || (!quiet && !late)) break;
@@ -287,7 +308,8 @@ void LiveBuilder::tick(PlayerSample const& p, Step& out) {
             m_hasLanding = false;
             m_lastSurface = top;
             // Dash orbs need air, so let the platform run out just before one.
-            bool runOut = nextLong && p.mode != Mode::Spider && until < 0.14 + 45.0 / std::max(100.f, speed);
+            // Still on it when the click comes? Then it has to stay, or the click finds neither block nor orb.
+            bool runOut = nextLong && p.mode != Mode::Spider && until > 0.017 && until < 0.14 + 45.0 / std::max(100.f, speed);
             if (waveSoon(p)) runOut = true;
             if (!runOut && std::abs(foot - top) < 4) surface(out, top, sign, p.x - p.half, p.x + kCell);
         } else {
@@ -353,6 +375,13 @@ void LiveBuilder::tick(PlayerSample const& p, Step& out) {
             int n = 3 + int(m_rng() % 4);
             if (sign < 0 && from - n * kCell < kLane - kCell * 4) n = 3; // not down onto the floor of the map
             if (sign > 0 && from + n * kCell > kLane + kCell * 6) n = 3;
+            // The end of an earlier ceiling may still be overhead. That's where the teleport goes, so carry that one on.
+            for (int k = 1; k < n; ++k) {
+                int const row = int(std::floor((from + sign * (kCell * float(k) + kHalf)) / kCell));
+                bool there = false;
+                for (int c = int(std::floor((p.x - p.half) / kCell)); c <= int(std::floor((p.x + p.half + 6) / kCell)); ++c) there |= m_cells.contains({c, row});
+                if (there) { n = k; break; }
+            }
             for (int tries = 0; tries < 6; ++tries, ++n) {
                 float to = from + sign * kCell * n;
                 if (sign < 0 && to <= kGround + 1) break; // the ground will do

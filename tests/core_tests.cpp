@@ -13,15 +13,18 @@
 #include <random>
 using namespace love;
 static int fails = 0;
+static bool flatDash = false; // as seen in the real game: a dash orb put down during a run dashes level, whatever its tilt
+static bool wrongSize = false; // the spider reported as being as big as the others
 static float nudge = 0; // the game shifts the player a little on landing, depending on the block
 #define CHECK(c, ...) do { if (!(c)) { ++fails; std::printf("FAIL %s:%d ", #c, __LINE__); std::printf(__VA_ARGS__); std::puts(""); } } while (0)
 
 struct Sim {
     PlayerSample p; std::map<int, std::vector<Put>> objs; std::set<std::pair<float, float>> used;
-    bool down = false; double speed = 311.58, robotT = 0, firstHit = -1, dash = 0; bool lifted = false;
+    bool live = false, mini = false; bool down = false; double speed = 311.58, robotT = 0, firstHit = -1, dash = 0; bool lifted = false;
     int ringHits = 0, wasted = 0, crashes = 0; std::vector<Point> hits;
     Sim() { p.y = 105; p.ground = true; }
     void add(Put o) {
+        if (live && flatDash && o.id == id::OrbDash) o.rot = 0;
         if (o.snap) { // stands in for the game's offsetForKey
             float dy = o.id == 35 || o.id == 140 || o.id == 1332 ? -13 : o.id == 39 ? -8 : o.id == 1715 ? -7 : 0;
             o.y += o.rot == 180 ? -dy : dy;
@@ -68,13 +71,14 @@ struct Sim {
             for (int m = 1; m <= 8; ++m) if (o.id == id::portal(Mode(m)) && touch(o, 17, 43)) p.mode = Mode(m);
             if (o.id == 10 && touch(o, 12, 37)) p.flipped = false;
             if (o.id == 11 && touch(o, 12, 37)) p.flipped = true;
-            if (o.id == 101 && touch(o, 15, 45)) p.half = 9;
-            if (o.id == 99 && touch(o, 15, 45)) p.half = 15;
+            if (o.id == 101 && touch(o, 15, 45)) mini = true;
+            if (o.id == 99 && touch(o, 15, 45)) mini = false;
             static double sp[] = {251.16, 311.58, 387.42, 468, 576};
             for (int k = 0; k < 5; ++k) if (o.id == id::Speed[k] && touch(o, 15, 22)) speed = sp[k];
             double pad = (isFlying(p.mode) ? .5 : 1.) * (o.id == 35 ? 864 : o.id == 140 ? 560 : o.id == 1332 ? 1050 : 0);
             if (pad && touch(o, 12, 3) && used.insert({o.x, o.y}).second) { p.vy = pad * sg(); p.ground = false; }
         });
+        p.half = (mini ? 9.f : 15.f) * (p.mode == Mode::Spider ? .9f : 1.f); // the spider's hitbox is 27, not 30
         double s = sg(), g = 2794;
         if (p.mode == Mode::Wave) p.vy = (down ? 1 : -1) * s * speed * (p.half < 15 ? 2 : 1);
         else if (p.mode == Mode::Ship) p.vy = std::clamp(p.vy + (down ? 1 : -1) * s * 1100 * dt, -400., 400.);
@@ -150,11 +154,12 @@ static int stacked(std::vector<Put> const& a, std::vector<Put> const& b) {
 static std::map<int, std::vector<double>> allWindows;
 static int retries = 0, snags = 0, worstHeap = 0;
 static void run(char const* name, Mode m, std::vector<Tap> taps, double diff, bool strict = true, uint32_t seed = 1, int attempt = 0, Rerolls rerolls = {}) {
+    if (char const* only = getenv("ONLY"); only && std::string(name).find(only) == std::string::npos) return;
     Settings cfg; cfg.seed = seed; cfg.difficulty = diff; cfg.autoModes = m == Mode::Auto;
     Take t; t.taps = taps; if (m != Mode::Auto) t.modes = {{0, m}}; t.end = taps.back().end() + 1;
     auto line = makeTimeline(t, song(140), 0, cfg);
-    LiveBuilder b(line, cfg, rerolls); Sim s; Step st; double const dt = 1 / 240.;
-    while (!b.done(s.p.t)) { b.tick(s.p, st); for (auto& o : st.puts) s.add(o); for (bool d : st.input) s.press(d); s.step(dt); }
+    LiveBuilder b(line, cfg, rerolls); Sim s; s.live = true; Step st; double const dt = 1 / 240.;
+    while (!b.done(s.p.t)) { auto seen = s.p; if (wrongSize && seen.mode == Mode::Spider) seen.half /= .9f; b.tick(seen, st); for (auto& o : st.puts) s.add(o); for (bool d : st.input) s.press(d); s.step(dt); }
     size_t downs = std::count_if(b.inputs().begin(), b.inputs().end(), [](auto& i) { return i.down; });
     CHECK(downs == line.taps.size(), "%s: %zu presses for %zu taps", name, downs, line.taps.size());
     if (strict) CHECK(s.wasted <= int(line.taps.size() / 100), "%s: %d taps did nothing", name, s.wasted);
@@ -164,7 +169,7 @@ static void run(char const* name, Mode m, std::vector<Tap> taps, double diff, bo
     size_t moved = 0; double drift = 0; int left = 0;
     // Platforms on their own first: this is the path everything else goes around.
     std::vector<PlayerSample> path;
-    { Sim v; Settler settler(b.path(), made); std::vector<Put> now; size_t i = 0;
+    { Sim v; v.live = true; Settler settler(b.path(), made); std::vector<Put> now; size_t i = 0;
         for (auto& w : b.path()) { path.push_back(v.p); now.clear(); settler.tick(v.p, now); for (auto& o : now) v.add(o); if (snag < 0 && std::abs(w.y - v.p.y) > 12) snag = w.t;
             drift = std::max(drift, double(std::abs(w.y - v.p.y)));
             for (; i < b.inputs().size() && b.inputs()[i].t <= v.p.t + 1e-9; ++i) v.press(b.inputs()[i].down);
@@ -248,7 +253,15 @@ static void learning() {
     CHECK(b[4] + b[5] > .75 && b[4] + b[5] > a[4] + a[5] + .2, "learning changed nothing"); library() = {};
 }
 
+static void retriesDiffer() {
+    std::vector<Tap> v; for (int i = 0; i < 60; ++i) v.push_back({1 + i * .5, .2}); Settings c; c.difficulty = .5; c.autoModes = false; Take k; k.taps = v; k.modes = {{0, Mode::Ship}}; k.end = 32; auto line = makeTimeline(k, song(140), 0, c);
+    auto go = [&](Rerolls r) { LiveBuilder b(line, c, r); Sim s; s.live = true; Step st; while (!b.done(s.p.t)) { b.tick(s.p, st); for (auto& o : st.puts) s.add(o); for (bool d : st.input) s.press(d); s.step(1 / 240.); } return b.path(); };
+    auto before = go({}); Rerolls r; int same = 0; for (int n = 0; n < 6; ++n) { r.snag(20); auto now = go(r); float most = 0; for (size_t i = 0; i < 20 * 240; ++i) most = std::max(most, std::abs(now[i].y - before[i].y)); same += most < 5; before = now; }
+    CHECK(same <= 2, "%d of 6 ship retries changed nothing", same);
+}
+
 int main() {
+    retriesDiffer();
     learning();
     for (double bpm : {90., 128., 140., 174.}) { // tempo detection on a synthetic beat
         int sr = 44100; std::vector<float> a(sr * 40); std::mt19937 r(3); double off = .21;
@@ -275,6 +288,8 @@ int main() {
     for (int m : {1, 5, 7}) { run(n[m], Mode(m), every(.25, .04, 100), .5); run(n[m], Mode(m), every(2, .06, 40), .5); }
     run("auto tight", Mode::Auto, human, .9); run("auto", Mode::Auto, human, .5); run("auto fast", Mode::Auto, every(.5, .05, 150), .8);
     run("ship holds", Mode::Ship, every(1.5, .28, 100), .5); run("wave holds", Mode::Wave, every(1, .21, 120), .5);
+    flatDash = true; for (double d : {0., .5, 1.}) { run("ball dash", Mode::Ball, every(2, .5, 40), d); run("cube dash", Mode::Cube, every(2, .5, 40), d); run("auto dash", Mode::Auto, human, d); }
+    wrongSize = true; for (double d : {0., .5, 1.}) run("spider size", Mode::Spider, human, d); wrongSize = false;
     nudge = 2; puts("-- with landing nudges"); for (double d : {0., .5, 1.}) { run("cube", Mode::Cube, human, d); run("robot", Mode::Robot, human, d); run("auto", Mode::Auto, human, d); } nudge = 0;
     puts("-- having learned from a level");
     { Reference q; q.id = "all"; q.name = "x"; q.at = .7f; std::vector<std::pair<int, float>> v; int ps[] = {13, 12, 660, 12, 111, 47, 745, 1331, 1933, 12}, os[] = {1330, 84, 1022, 36, 1330}; for (int i = 1; i < 80; ++i) { v.push_back({ps[i % 10], i * 300.f}); v.push_back({os[i % 5], i * 300.f + 100}); if (i % 9 == 0) v.push_back({i % 2 ? 203 : 202, i * 300.f + 50}); if (i % 6 == 0) v.push_back({i % 4 ? 101 : 99, i * 300.f + 60}); }

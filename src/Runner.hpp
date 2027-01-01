@@ -69,7 +69,7 @@ private:
     std::vector<love::PlayerSample> m_real; // the path as played on the finished platforms
     std::set<int> m_odd;
     float m_thick = 1.5f;
-    bool m_lines = true, m_strayed = false;
+    bool m_lines = true, m_strayed = false, m_drifted = false;
     Report m_report;
     Done m_done;
     double m_zero = -1, m_lastTime = -1;

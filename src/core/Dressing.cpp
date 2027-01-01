@@ -414,7 +414,7 @@ private:
         float const cy = d.above ? d.y + 15 : d.y - 15;
         auto free = [&](Shape const& s, float m) { return std::all_of(s.begin(), s.end(), [&](Part const& p) { return clear(p, 0, 0, m); }); };
         // Anything of it the player would hit from the side goes: it must have flown past there.
-        auto probe = [&](float l, float r) { return free({{id::Block, (l + r) / 2, cy, 0, 0, false, (r - l) / 30}}, -0.9f); };
+        auto probe = [&](float l, float r) { return free({{id::Block, (l + r) / 2, cy, 0, 0, false, (r - l) / 30}}, -2.2f); }; // resting on it is not the same as being inside it
         if (d.right - d.left < 4) d.right = d.left + 4;
         while (d.right - d.left > 24 && !probe(d.left, d.left + 6)) d.left += 6;
         while (d.right - d.left > 24 && !probe(d.right - 6, d.right)) d.right -= 6;

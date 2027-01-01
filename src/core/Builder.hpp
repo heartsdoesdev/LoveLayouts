@@ -15,7 +15,7 @@ public:
     void snag(double t) {
         m_same = std::abs(t - m_last) < 1.0 ? m_same + 1 : 0;
         m_last = t;
-        double const from = std::max(0.0, t - 1.5 - 1.2 * m_same); // stuck? go back further
+        double const from = std::max(0.0, t - 1.5 - 1.2 * m_same - .15 * m_same * m_same); // stuck? go back further
         std::erase_if(m_list, [&](auto const& r) { return r.first >= from; });
         m_list.push_back({from, ++m_count});
     }
@@ -47,6 +47,7 @@ private:
     void put(Step& out, int id, float x, float y) { put(out, Put{id, x, y}); }
     void surface(Step& out, float top, float sign, float fromX, float toX);
     void replan(double t);
+    void learnDash(PlayerSample const& p);
     bool heldAt(double t) const;
     // Low enough that falling any further means the bottom of the map.
     bool sinking(PlayerSample const& p) const { return m_lifted && p.vy < 0 && p.y - p.half < kGround + kCell * 2.4f; }
@@ -69,7 +70,9 @@ private:
     std::set<std::pair<int, int>> m_cells;
     struct Spot { float x, y, half = 15; };
     std::vector<Spot> m_trail;
-    Spot m_pressSpot{-1e6f, 0};
+    Spot m_pressSpot{-1e6f, 0}, m_dashFrom{0, 0};
+    float m_raise = 0, m_lower = 0; // how much narrower the flying lane is, in blocks
+    int m_dashOrb = -1; // which orb the current dash came from: -1 not dashing, -2 done with it
     std::vector<PlayerSample> m_path;
     std::vector<Put> m_puts;
     std::vector<InputEvent> m_inputs;
