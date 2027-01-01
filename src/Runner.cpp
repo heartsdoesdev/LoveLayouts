@@ -237,6 +237,20 @@ void Runner::step() {
     }
 }
 
+// Something already in the level that the player could have run into there. No retry gets past that.
+GameObject* Runner::theirs(love::Point at) const {
+    for (auto obj : CCArrayExt<GameObject*>(m_editor->m_objects)) {
+        auto const type = obj->m_objectType;
+        if (type != GameObjectType::Hazard && type != GameObjectType::AnimatedHazard && type != GameObjectType::Solid && type != GameObjectType::Slope) continue;
+        auto const& box = obj->getObjectRect();
+        if (std::abs(box.getMidX() - at.x) > box.size.width / 2 + 20 || std::abs(box.getMidY() - m_base - at.y) > box.size.height / 2 + 20) continue;
+        if (std::find(m_temp.begin(), m_temp.end(), obj) != m_temp.end()) continue;
+        if (std::any_of(m_objects.begin(), m_objects.end(), [&](auto const& o) { return o.object == obj; })) continue;
+        return obj;
+    }
+    return nullptr;
+}
+
 void Runner::hit(PlayerObject* player) {
     if (m_hits.empty() || std::abs(m_hits.back().x - player->getPositionX()) > 4)
         m_hits.push_back({player->getPositionX(), player->getPositionY() - m_base});
@@ -247,7 +261,13 @@ void Runner::hit(PlayerObject* player) {
         queueInMainThread([this] {
             if ((m_phase != Phase::Build && m_phase != Phase::Settle) || !m_ending) return;
             note("died");
+            auto const other = m_hits.empty() ? nullptr : theirs(m_hits.front());
+            if (other) log::info("  that's object {} at {:.0f},{:.0f}, which was already in the level", other->m_objectID, other->getPositionX(), other->getPositionY());
             stop();
+            if (other) {
+                m_report.blocked = std::max(1.f, m_hits.front().x);
+                return finish(true);
+            }
             for (auto& obj : m_temp) m_editor->removeObject(obj, true);
             m_temp.clear();
             retry();

@@ -10,7 +10,7 @@
 class Runner {
 public:
     enum class Phase { Idle, Build, Settle, Check, Watch };
-    struct Report { size_t taps = 0, objects = 0, removed = 0; double match = 0, window = 0; std::string tier; bool stopped = false; };
+    struct Report { size_t taps = 0, objects = 0, removed = 0; double match = 0, window = 0; std::string tier; bool stopped = false; float blocked = 0; }; // blocked: x of something of yours in the way
     using Done = std::function<void(Report)>;
 
     static Runner& get() { static Runner r; return r; }
@@ -38,6 +38,7 @@ private:
     bool retry();
     static constexpr int kTries = 12;
     void stop();
+    GameObject* theirs(love::Point at) const;
     void ended();
     void finish(bool stopped);
     GameObject* create(love::Put const& put);
