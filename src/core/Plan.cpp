@@ -126,15 +126,16 @@ Timeline makeTimeline(Take const& take, Analysis const& song, double songStart, 
                 else if (last != Mode::Cube && rng() % 100 < 45) pool = {Mode::Cube}; // cube links the rest together
                 else {
                     pool = {Mode::Ufo, Mode::Ufo, Mode::Ufo, Mode::Ball, Mode::Ball, Mode::Robot, Mode::Swing, Mode::Spider};
+                    if (rate > 1.5) pool.push_back(Mode::Wave); // real waves turn about three times a second
                     if (rate > 3) { pool.push_back(Mode::Wave); pool.push_back(Mode::Spider); }
                 }
                 if (learned.trust > 0) {
                     std::array<double, kModes> chance{};
                     for (Mode m : pool) chance[size_t(m)] += (1 - learned.trust) / double(pool.size());
                     for (size_t m = 1; m < kModes; ++m) {
-                        // Without holds there's nothing to steer a ship with, and a wave needs holds or a fast pattern.
+                        // Without holds there's nothing to steer a ship with, and a wave needs holds or a steady pattern.
                         if (Mode(m) == Mode::Ship && held < 0.12 && longest < 0.2) continue;
-                        if (Mode(m) == Mode::Wave && held < 0.12 && longest < 0.2 && rate < 3) continue;
+                        if (Mode(m) == Mode::Wave && held < 0.12 && longest < 0.2 && rate < 1.5) continue;
                         double const next = learned.after[size_t(last)][m], anywhere = learned.modes[m];
                         chance[m] += learned.trust * (next * .75 + anywhere * .25);
                     }

@@ -13,7 +13,7 @@ static PlayerSample sample(PlayerObject* p, double t) {
     s.t = t;
     s.x = p->getPositionX();
     s.y = p->getPositionY();
-    s.vy = p->m_yVelocity;
+    s.vy = p->m_yVelocity * 54; // the game counts in its own unit: a jump is 11.18, or 604 a second
     s.half = p->m_vehicleSize < 0.9f ? 9.f : 15.f;
     s.ground = p->m_isOnGround;
     s.flipped = p->m_isUpsideDown;

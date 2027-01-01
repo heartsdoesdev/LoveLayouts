@@ -43,6 +43,7 @@ From community counts of click windows (frames of 1/240 s) for 18 real levels, s
 ## Stages
 1. **Done in 0.8**: database, references, level/audio/video analysis, difficulty model, retrieval, export, generator aims at real tiers, windows vary per click and follow the song's intensity.
    **Added in 0.9**: a page inside the mod (behind a password) that learns from any level the game can read: downloaded, saved, made here, by ID or from a `.gmd`. What it learns steers gamemodes and their order, section length, speeds, orbs, mini parts and gravity. Structures follow what was seen in seven showcase videos: brackets, facing posts, saw pairs, zigzag bands, two shape families per level.
+   **Added in 0.10**: waves rebuilt on measurements of 711 real wave parts (route solved from the level files): two walls along the route, level toothed stretches for fast clicks, a quick tap is released in time to keep the wave in its lane. The ship's taps work the same way.
 2. **Section plan**: before building, write down per part: role in the song, tier, modes, density, a motif. Repeated music repeats the clicks in another mode. Use Librosa-style sections in the mod too.
 3. **Moving objects**: move triggers with sine easing on scenery first, then on gates. A gate may only move if the test run and the early/late checks pass at every phase of the movement, and it needs a visible track.
 4. **Pattern library**: per mode, taken from studied levels as shapes with measured windows; chosen by retrieval, never copied whole.

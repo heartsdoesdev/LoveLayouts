@@ -74,6 +74,11 @@
    "title": "Amethyst, showcase video (Nexus)",
    "url": "https://www.youtube.com/watch?v=OqGuNBi3_SU",
    "how": "watched: 32 frames over the level; no sound"
+  },
+  "waves": {
+   "title": "711 wave parts from 467 community levels, 21 official levels and Wasureta Layout",
+   "url": "https://github.com/Blockbuster2398/GD-GPT-Automatic-Level-generation-for-Geometry-Dash-Levels-",
+   "how": "measured: level files read exactly, the wave's route solved from the hitboxes"
   }
  },
  "records": [
@@ -820,6 +825,74 @@
    "tags": [
     "density",
     "watched"
+   ],
+   "data": {},
+   "status": "observation"
+  },
+  {
+   "source": "waves",
+   "category": "structure",
+   "name": "Walls run along the route",
+   "description": "Hard wave parts (8 to 10 stars) have a wall on both sides for 80% of the way, and on at least one side for 98%. Where the walls are slopes they follow the route.",
+   "mode": "wave",
+   "tier": null,
+   "confidence": 0.85,
+   "tags": [
+    "wave",
+    "measured"
+   ],
+   "data": {
+    "both_walls": 0.8,
+    "one_wall": 0.98
+   },
+   "status": "observation"
+  },
+  {
+   "source": "waves",
+   "category": "structure",
+   "name": "How far apart the walls are",
+   "description": "The gap between the walls is about 5 blocks over all levels and 3.8 in 8 to 10 star levels; a tenth of those have 3.1 or less.",
+   "mode": "wave",
+   "tier": null,
+   "confidence": 0.85,
+   "tags": [
+    "wave",
+    "measured"
+   ],
+   "data": {
+    "median_blocks": 5.0,
+    "hard_blocks": 3.8
+   },
+   "status": "observation"
+  },
+  {
+   "source": "waves",
+   "category": "pattern",
+   "name": "How often a wave turns",
+   "description": "A wave turns every 0.32 s on average (0.30 s in 8 to 10 star levels), and up and down take about the same time.",
+   "mode": "wave",
+   "tier": null,
+   "confidence": 0.85,
+   "tags": [
+    "wave",
+    "measured"
+   ],
+   "data": {
+    "median_seconds": 0.32
+   },
+   "status": "observation"
+  },
+  {
+   "source": "waves",
+   "category": "pattern",
+   "name": "Level parts for fast clicking",
+   "description": "Where the wave clicks quickly without getting anywhere, the walls stay level and carry spikes or teeth.",
+   "mode": "wave",
+   "tier": null,
+   "confidence": 0.85,
+   "tags": [
+    "wave",
+    "measured"
    ],
    "data": {},
    "status": "observation"

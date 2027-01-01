@@ -92,15 +92,15 @@ struct Sim {
         around([&](Put& o) {
             if ((o.id == 8 && touch(o, 3, 6)) || (o.id == 39 && touch(o, 3, 3)) || (o.id == 1715 && touch(o, 5, 5))) bad = true;
             for (int k = 0; k < 3; ++k) if (o.id == id::Saw[k] && std::hypot(std::max(0., std::abs(o.x - p.x) - h), std::max(0., std::abs(o.y - p.y) - h)) < id::SawRadius[k] * o.scale) bad = true;
-            float hh = o.id == 1903 ? 7 : 15;
+            float hh = o.id == 1903 ? 7 : 15 * o.scale;
             if (o.id == 1743 || o.id == 1744) { // sloped edge, solid on one side
-                float w = o.id == 1743 ? 15 : 30; bool roof = o.rot == 180;
-                if (std::abs(o.x - p.x) < w + h && std::abs(o.y - p.y) < 15 + h) for (double at : {std::clamp(p.x - h, double(o.x - w), double(o.x + w)), std::clamp(p.x + h, double(o.x - w), double(o.x + w))}) {
-                    double edge = o.y + (at - o.x) / w * 15 * (o.flipX ? -1 : 1);
+                float w = (o.id == 1743 ? 15 : 30) * o.scale, hs = 15 * o.scale; bool roof = o.rot == 180;
+                if (std::abs(o.x - p.x) < w + h && std::abs(o.y - p.y) < hs + h) for (double at : {std::clamp(p.x - h, double(o.x - w), double(o.x + w)), std::clamp(p.x + h, double(o.x - w), double(o.x + w))}) {
+                    double edge = o.y + (at - o.x) / w * hs * (o.flipX ? -1 : 1);
                     if (roof ? p.y + h > edge : p.y - h < edge) bad = true;
                 }
             }
-            if ((o.id != 1 && o.id != 1903) || !touch(o, 15 * o.wide, hh)) return;
+            if ((o.id != 1 && o.id != 1903) || !touch(o, 15 * o.wide * o.scale, hh)) return;
             double up = o.y + hh + h - p.y, dn = p.y - (o.y - hh - h);
             bool canDn = isFlying(p.mode) || s < 0, canUp = isFlying(p.mode) || s > 0;
             if (p.mode == Mode::Wave) bad = true;
@@ -124,16 +124,20 @@ static int secretWay(std::vector<PlayerSample> const& path, std::vector<Put> con
     constexpr float q = 15; auto cell = [](float v) { return int(std::floor(v / q)); };
     std::set<std::pair<int, int>> solid, seen; std::map<int, std::pair<float, float>> lane; std::set<int> flying;
     for (auto* l : {&a, &b}) for (auto& o : *l) {
-        float hw = 0, hh = 0; if (o.id == 1 || o.id == 1743) hw = hh = 15; else if (o.id == 8) hw = 4, hh = 9; for (int k = 0; k < 3; ++k) if (o.id == id::Saw[k]) hw = hh = id::SawRadius[k] * .9f;
+        float hw = 0, hh = 0; if (o.id == 1 || o.id == 1743) { hw = 15 * o.wide * o.scale; hh = 15 * o.scale; } else if (o.id == 8) hw = 4, hh = 9; for (int k = 0; k < 3; ++k) if (o.id == id::Saw[k]) hw = hh = id::SawRadius[k] * .9f;
         if (hw) for (int x = cell(o.x - hw - 11); x <= cell(o.x + hw + 11); ++x) for (int y = cell(o.y - hh - 11); y <= cell(o.y + hh + 11); ++y) solid.insert({x, y}); }
     for (auto& p : path) { int c = cell(p.x); auto [it, fresh] = lane.insert({c, {p.y, p.y}}); it->second = {std::min(it->second.first, p.y), std::max(it->second.second, p.y)}; if (isFlying(p.mode)) flying.insert(c); }
     int worst = 0, lo = lane.begin()->first + 50, hi = lane.rbegin()->first - 10;
+    // Only what can be got to from the path counts: behind a closed wall there may be all the room in the world.
+    std::set<std::pair<int, int>> reach; std::vector<std::pair<int, int>> from; for (auto& [x, e] : lane) for (int y = cell(e.first); y <= cell(e.second); ++y) if (reach.insert({x, y}).second) from.push_back({x, y});
+    while (!from.empty()) { auto [x, y] = from.back(); from.pop_back(); for (auto [dx, dy] : {std::pair{1, 0}, {0, 1}, {0, -1}}) { int u = x + dx, v = y + dy; if (v * q < 90 || v * q > 1400 || !lane.contains(u) || solid.contains({u, v}) || !reach.insert({u, v}).second) continue; from.push_back({u, v}); } }
     auto open = [&](int x, int y) { auto it = lane.find(x); if (x < lo || x > hi || it == lane.end() || y * q < 90 || y * q > 1100) return false;
-        return (y * q < it->second.first - 80 || y * q > it->second.second + 80) && !solid.contains({x, y}); };
+        return (y * q < it->second.first - 80 || y * q > it->second.second + 80) && !solid.contains({x, y}) && reach.contains({x, y}); };
     for (int c : flying) for (int y = 6; y < 74; ++y) { if (y * q < lane[c].first - 110 || y * q > lane[c].second + 110 || !open(c, y) || !seen.insert({c, y}).second) continue;
         std::vector<std::pair<int, int>> todo{{c, y}}; std::set<int> cols;
         while (!todo.empty()) { auto [x, r] = todo.back(); todo.pop_back(); if (flying.contains(x)) cols.insert(x);
             for (auto [dx, dy] : {std::pair{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) if (open(x + dx, r + dy) && seen.insert({x + dx, r + dy}).second) todo.push_back({x + dx, r + dy}); }
+        if (getenv("DBG") && int(cols.size()) / 2 > 12) std::printf("   way round %d blocks, x %.0f to %.0f, from y %.0f\n", int(cols.size()) / 2, *cols.begin() * q, *cols.rbegin() * q, y * q);
         worst = std::max(worst, int(cols.size()) / 2); }
     return worst;
 }
@@ -141,7 +145,7 @@ static int secretWay(std::vector<PlayerSample> const& path, std::vector<Put> con
 static int stacked(std::vector<Put> const& a, std::vector<Put> const& b) {
     struct R { float x, y, hw, hh; int kind, id, group; }; std::map<int, std::vector<R>> m; int n = 0;
     for (auto* l : {&a, &b}) for (auto& o : *l) {
-        R r{o.x, o.y, o.id == 1 ? 15 * o.wide - 2 : 13, 13, 0, o.id, o.group}; for (int k = 0; k < 3; ++k) if (o.id == id::Saw[k]) r.hw = r.hh = id::SawRadius[k] * .85f;
+        R r{o.x, o.y, o.id == 1 || o.id == 1743 ? 15 * o.wide * o.scale - 2 : 13, o.id == 1 || o.id == 1743 ? 15 * o.scale - 2 : o.id == 39 ? 5.f : 13.f, 0, o.id, o.group}; for (int k = 0; k < 3; ++k) if (o.id == id::Saw[k]) r.hw = r.hh = id::SawRadius[k] * .85f;
         if (o.id == 35 || o.id == 140 || o.id == 1332) continue;
         if (o.id == 36 || o.id == 141 || o.id == 1333 || o.id == 84 || o.id == 1330 || o.id == 1704 || o.id == 1022) { r.hw = r.hh = 12; r.kind = 1; }
         for (int k = 1; k <= 8; ++k) if (o.id == id::portal(Mode(k))) r.kind = 2; for (int s : id::Speed) if (o.id == s) r.kind = 2;
@@ -191,6 +195,10 @@ static void run(char const* name, Mode m, std::vector<Tap> taps, double diff, bo
     if (!strict && (left || drift > 6)) { ++snags; return; } // the mod reports these to the player
     CHECK(left == 0, "%s: still %d crash ticks", name, left);
     CHECK(drift < 6, "%s: replay drifts %.1f", name, drift);
+    // Real waves have a wall on both sides most of the way. Ours have to as well.
+    if (strict) { std::map<int, std::pair<bool, bool>> near; std::map<int, float> at; for (auto& w : path) if (w.mode == Mode::Wave) at[int(w.x / 30)] = w.y;
+        for (auto& o : extra) if (o.id == 1 || o.id == id::Slope) for (int c = int((o.x - 12 * o.wide * o.scale) / 30); c <= int((o.x + 12 * o.wide * o.scale) / 30); ++c) if (auto it = at.find(c); it != at.end() && std::abs(o.y - it->second) < 190) (o.y > it->second ? near[c].first : near[c].second) = true;
+        size_t both = 0; for (auto& [c, n] : near) both += n.first && n.second; if (at.size() > 200) CHECK(both > at.size() * 55 / 100, "%s: only %zu of %zu wave columns have both walls", name, both, at.size()); }
     // The real thing: click early or late by a few ticks and see who lives.
     std::vector<double> windows; int needed = 0, tried = 0;
     if (strict) { Sim v; for (auto& o : made.fixed) v.add(o); for (auto& o : extra) v.add(o);
@@ -295,7 +303,7 @@ int main() {
     { Reference q; q.id = "all"; q.name = "x"; q.at = .7f; std::vector<std::pair<int, float>> v; int ps[] = {13, 12, 660, 12, 111, 47, 745, 1331, 1933, 12}, os[] = {1330, 84, 1022, 36, 1330}; for (int i = 1; i < 80; ++i) { v.push_back({ps[i % 10], i * 300.f}); v.push_back({os[i % 5], i * 300.f + 100}); if (i % 9 == 0) v.push_back({i % 2 ? 203 : 202, i * 300.f + 50}); if (i % 6 == 0) v.push_back({i % 4 ? 101 : 99, i * 300.f + 60}); }
       measureLevel(levelText(v), q); library().add(q); nudge = 2; for (double d : {.5, .7, .9}) run("learned", Mode::Auto, human, d); nudge = 0; library() = {}; }
     puts("-- with the levels that come with the mod");
-    if (FILE* f = fopen("resources/library.txt", "rb")) { std::string s(1 << 20, 0); s.resize(fread(s.data(), 1, s.size(), f)); fclose(f); CHECK(library().merge(s) == 1, "built-in library");
+    if (FILE* f = fopen("resources/library.txt", "rb")) { std::string s(1 << 20, 0); s.resize(fread(s.data(), 1, s.size(), f)); fclose(f); CHECK(library().merge(s) == 7, "built-in library");
         nudge = 2; for (double d : {.6, .8, 1.}) { run("shipped", Mode::Auto, human, d); run("shipped8", Mode::Auto, every(.5, .05, 150), d); } nudge = 0; library() = {}; }
     puts("-- random seeds"); for (uint32_t s = 2; s < 42; ++s) { std::mt19937 q(s); std::vector<Tap> v; double at = .8;
         for (int i = 0; i < 120; ++i) { double d = q() % 6 == 0 ? .5 : .06; v.push_back({at, d}); at += d + .12 + (q() % 90) / 100.; }

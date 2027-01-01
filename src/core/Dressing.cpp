@@ -14,7 +14,7 @@
 //   Only the wave gets slopes, because only the wave travels along them.
 namespace love {
 namespace {
-struct Box { float x, y, hw, hh; };
+struct Box { float x, y, hw, hh; bool soft = false; }; // soft: walls may run past it
 bool touch(Box const& a, Box const& b, float gap) {
     return std::abs(a.x - b.x) < a.hw + b.hw + gap && std::abs(a.y - b.y) < a.hh + b.hh + gap;
 }
@@ -22,7 +22,7 @@ float boxOf(PlayerSample const& p) { return p.box > 0 ? p.box : p.mode == Mode::
 float tickLength(PlayerSample const& a, PlayerSample const& b) { return std::max(0.5f, b.x - a.x); }
 
 // One object inside a structure, relative to its origin.
-struct Part { int id; float dx, dy; float rot = 0; int edges = 0; bool flip = false; float wide = 1; };
+struct Part { int id; float dx, dy; float rot = 0; int edges = 0; bool flip = false; float wide = 1; float size = 1; };
 using Shape = std::vector<Part>;
 
 class Dresser {
@@ -82,6 +82,7 @@ public:
             for (auto [from, to] : d.jumps) jump(d, std::min(from, last), std::min(to, last));
         }
         heights();
+        corridors();
         gates();
         pillars();
         rails();
@@ -117,13 +118,14 @@ private:
     }
 
     // ---- what is where ----
-    void occupy(Box const& b) {
+    void occupy(Box b) {
+        b.soft |= m_walling; // the two walls of a tight diagonal overlap as boxes, but not as triangles
         for (int c = col(b.x - b.hw) / 4 - 1; c <= col(b.x + b.hw) / 4 + 1; ++c) m_taken[c].push_back(b);
     }
-    bool vacant(Box const& b, float gap) const {
+    bool vacant(Box const& b, float gap, bool wall = false) const {
         auto it = m_taken.find(col(b.x) / 4);
         if (it == m_taken.end()) return true;
-        return std::none_of(it->second.begin(), it->second.end(), [&](Box const& o) { return touch(b, o, gap); });
+        return std::none_of(it->second.begin(), it->second.end(), [&](Box const& o) { return !(wall && o.soft) && touch(b, o, gap); });
     }
     void reserve(Put const& o) {
         bool const orb = o.id == id::OrbYellow || o.id == id::OrbPink || o.id == id::OrbRed || o.id == id::OrbBlue
@@ -131,24 +133,32 @@ private:
         bool const pad = o.id == id::PadYellow || o.id == id::PadPink || o.id == id::PadRed;
         if (orb) occupy({o.x, o.y, 18, 18});
         else if (pad) occupy({o.x, o.y + (o.rot == 180 ? 12.f : -12.f), 14, 2});
-        else occupy({o.x, o.y, 18 + 26 * std::abs(std::sin(o.rot * 0.01745f)), 44});
+        else {
+            // A tilted portal takes up more room, but the walls of a wave may come right up to its middle.
+            bool const light = o.id == id::GravityUp || o.id == id::GravityNormal || std::count(std::begin(id::Speed), std::end(id::Speed), o.id) > 0;
+            float const lean = std::abs(std::sin(o.rot * 0.01745f));
+            occupy({o.x, o.y, 18 + 26 * lean, 44, true});
+            if (!light) occupy({o.x, o.y, 16, 44 - 14 * lean});
+        }
     }
     // What the eye sees, for keeping pieces apart.
     static Box looks(Part const& p, float ox, float oy) {
         for (int i = 0; i < 3; ++i) if (p.id == id::Saw[i]) return {ox + p.dx, oy + p.dy, id::SawRadius[i], id::SawRadius[i]};
-        return {ox + p.dx, oy + p.dy, 15 * p.wide - .2f, 14.8f};
+        if (p.id == id::SmallSpike) return {ox + p.dx, oy + p.dy, 14.8f, 6.8f};
+        return {ox + p.dx, oy + p.dy, 15 * p.wide * p.size - .2f, 15 * p.size - .2f};
     }
     // What hurts.
     Box hurts(Part const& p, float ox, float oy) const {
         if (p.id == id::Spike) return {ox + p.dx, oy + p.dy, m_cfg.hit.spikeW, m_cfg.hit.spikeH};
         for (int i = 0; i < 3; ++i) if (p.id == id::Saw[i]) return {ox + p.dx, oy + p.dy, m_cfg.hit.saw[i], m_cfg.hit.saw[i]};
-        return {ox + p.dx, oy + p.dy, 15 * p.wide, 15};
+        if (p.id == id::SmallSpike) return {ox + p.dx, oy + p.dy, 3, 3};
+        return {ox + p.dx, oy + p.dy, 15 * p.wide * p.size, 15 * p.size};
     }
     // Height of a slope's surface where a box between x0 and x1 would first meet it.
     static float slopeEdge(Part const& p, float ox, float oy, float x0, float x1) {
         bool const roof = p.rot == 180;
-        float const l = ox + p.dx - 15, r = l + 30;
-        auto y = [&](float x) { return oy + p.dy + (std::clamp(x, l, r) - l - 15) * (p.flip ? -1.f : 1.f); };
+        float const h = 15 * p.size, l = ox + p.dx - h, r = l + 2 * h;
+        auto y = [&](float x) { return oy + p.dy + (std::clamp(x, l, r) - l - h) * (p.flip ? -1.f : 1.f); };
         return roof ? std::min(y(x0), y(x1)) : std::max(y(x0), y(x1));
     }
     bool hits(Part const& p, float ox, float oy, float x, float y, float half) const {
@@ -283,6 +293,7 @@ private:
         for (auto const& p : s) {
             Put o{p.id, ox + p.dx, oy + p.dy, p.rot, p.flip};
             o.wide = p.wide;
+            o.scale = p.size;
             o.edges = p.edges;
             o.group = m_groups;
             o.away = above ? 1 : -1;
@@ -460,6 +471,207 @@ private:
         place(s, 0, 0, !d.above ? false : true);
     }
 
+    // ---- the wave ----
+    // Measured in over seven hundred wave parts of real levels: two walls run along the route the whole way, at a steady
+    // distance, and turn where it turns. Where the clicks come too fast for that they stay level, with teeth.
+    struct Bend { float x, h; };
+    // The wall on one side as a line of slopes and level stretches. Heights count away from the path.
+    std::vector<Bend> wall(int from, int to, float x0, float x1, float dir, float smallest) const {
+        int const n = int(x1 - x0) + 1;
+        std::vector<float> f(static_cast<size_t>(n));
+        for (int i = 0, k = from; i < n; ++i) {
+            float const x = x0 + float(i);
+            while (k + 1 < to && m_path[size_t(k + 1)].x < x) ++k;
+            auto const &a = m_path[size_t(k)], &b = m_path[size_t(k + 1)];
+            float const u = b.x > a.x ? std::clamp((x - a.x) / (b.x - a.x), 0.f, 1.f) : 0.f;
+            f[size_t(i)] = dir * (a.y + (b.y - a.y) * u);
+        }
+        // Dips too narrow to build into are bridged.
+        auto sweep = [&](std::vector<float> const& v, int w, bool most) {
+            std::vector<float> out(v.size());
+            for (int i = 0; i < n; ++i) {
+                float best = v[size_t(i)];
+                for (int k = std::max(0, i - w); k <= std::min(n - 1, i + w); ++k) best = most ? std::max(best, v[size_t(k)]) : std::min(best, v[size_t(k)]);
+                out[size_t(i)] = best;
+            }
+            return out;
+        };
+        int const w = int(smallest);
+        auto bridged = sweep(sweep(f, w, true), w, false);
+        for (int i = 0; i < n;) {
+            if (bridged[size_t(i)] < f[size_t(i)] + .01f) { ++i; continue; }
+            int const a = i;
+            while (i < n && bridged[size_t(i)] >= f[size_t(i)] + .01f) ++i;
+            // Only the end of a deep one got filled? Then the wall reaches down into it, point and all.
+            int const l = std::max(0, a - 14), h = std::min(n - 1, i + 13);
+            bool const deep = f[size_t(l)] > f[size_t(a)] + 10 && f[size_t(h)] > f[size_t(std::max(a, i - 1))] + 10;
+            if (!deep) for (int k = a; k < i; ++k) f[size_t(k)] = bridged[size_t(k)];
+        }
+        struct Run { int a, b, way; };
+        auto runs = [&] {
+            std::vector<Run> out;
+            for (int i = 0; i + 1 < n; ++i) {
+                float const d = f[size_t(i + 1)] - f[size_t(i)];
+                int const way = d > .5f ? 1 : d < -.5f ? -1 : 0;
+                if (!out.empty() && out.back().way == way) out.back().b = i + 1;
+                else if (!out.empty() && i + 2 < n && i > 0 && std::abs(f[size_t(std::min(n - 1, i + 3))] - f[size_t(i)] - float(out.back().way * 3)) < .9f) out.back().b = i + 1;
+                else out.push_back({i, i + 1, way});
+            }
+            return out;
+        };
+        // Steps too small to be worth a slope are levelled, always away from the path.
+        for (int round = 0; round < 60; ++round) {
+            bool changed = false;
+            for (auto const& r : runs()) {
+                if (r.way == 0 || r.b - r.a >= 13 || r.a < 3 || r.b > n - 4) continue;
+                float const high = std::max(f[size_t(r.a)], f[size_t(r.b)]);
+                int a = r.a, b = r.b; // the low side, as far as it stays low
+                if (r.way > 0) while (a > 0 && f[size_t(a - 1)] < high - .01f && r.a - a < 400) --a;
+                else while (b < n - 1 && f[size_t(b + 1)] < high - .01f && b - r.b < 400) ++b;
+                float low = high;
+                for (int i = a; i <= b; ++i) low = std::min(low, f[size_t(i)]);
+                if (high - low > 14) { a = r.a; b = r.b; }
+                for (int i = std::max(0, a - 15); i <= std::min(n - 1, b + 15); ++i) {
+                    float const off = float(i < a ? a - i : i > b ? i - b : 0), up = high - off;
+                    if (up > f[size_t(i)] + .01f) { f[size_t(i)] = up; changed = true; }
+                }
+                if (changed) break;
+            }
+            if (!changed) break;
+        }
+        std::vector<Bend> out{{x0, f[0]}};
+        auto const all = runs();
+        for (size_t i = 1; i < all.size(); ++i) {
+            auto const &p = all[i - 1], &q = all[i];
+            // Where the two lines really meet, taken from the middle of each.
+            int const pm = (p.a + p.b) / 2, qm = (q.a + q.b) / 2;
+            float x = float(q.a);
+            if (p.way != q.way) x = (f[size_t(qm)] - f[size_t(pm)] + float(p.way * pm - q.way * qm)) / float(p.way - q.way);
+            x = std::clamp(x, float(q.a) - 3, float(q.a) + 3);
+            out.push_back({x0 + x, f[size_t(pm)] + float(p.way) * (x - float(pm))});
+        }
+        out.push_back({x0 + float(n - 1), f.back()});
+        return out;
+    }
+
+    void corridors() {
+        int const size = int(m_path.size());
+        for (int i = 0; i < size;) {
+            if (m_path[size_t(i)].mode != Mode::Wave) { ++i; continue; }
+            int from = i;
+            while (i < size && m_path[size_t(i)].mode == Mode::Wave) ++i;
+            int const to = i - 1;
+            float const x0 = m_path[size_t(from)].x + 62, x1 = m_path[size_t(to)].x - (i < size ? 24.f : 0.f);
+            if (x1 - x0 < 60 || m_path[size_t(from)].half < 12) continue;
+            float const v = (m_path[size_t(to)].x - m_path[size_t(from)].x) / float(std::max(1, to - from));
+            // Turning late by n steps carries the wave n up and n along, so it ends up two n closer to the wall.
+            float const box = boxOf(m_path[size_t(from)]);
+            float const room = std::clamp(2 * box + v * knowledge().window(m_cfg.difficulty, .5), 2 * box + 5, 97.f);
+            auto time = [&](float x) { return m_path[size_t(std::clamp(from + int((x - m_path[size_t(from)].x) / v), from, to))].t; };
+            // One part in six opens up: only the corners are marked, with points, posts and saws.
+            auto open = [&](double t) { return idea(t, 61, 6) == 0; };
+            for (float x = x0; x < x1; x += kCell) if (!open(time(x))) m_walled.insert(col(x));
+            m_walling = true;
+            for (bool above : {true, false}) side(from, to, x0, x1, above, room, box, time, open);
+            m_walling = false;
+        }
+    }
+    template <class T, class O> void side(int from, int to, float x0, float x1, bool above, float room, float box, T&& time, O&& open) {
+        float const dir = above ? 1.f : -1.f, rot = above ? 180.f : 0.f;
+        auto const bends = wall(from, to, x0, x1, dir, 40);
+        // The wall goes on in one manner for a good while: a plain edge, a thick one, or a second edge behind the first.
+        auto manner = [&](double t) { return int(phraseChoice(m_cfg.seed, int(std::floor((t - m_line.origin) / (m_line.beat * 16))), 62, 3)); };
+        auto add = [&](Shape const& s) {
+            Shape kept;
+            for (auto const& p : s) {
+                auto const b = looks(p, 0, 0);
+                if (b.y - b.hh < kGround + 1 || !vacant(b, -2.5f, true) || !clear(p, 0, 0, (room - 2 * box) * .4f)) continue;
+                kept.push_back(p);
+            }
+            if (!kept.empty()) place(kept, 0, 0, above);
+        };
+        // Closed off wherever the walls begin or end, so there's no going round the outside.
+        bool was = true;
+        auto seal = [&](float x, int how) { // stands behind the last bit of wall, where no portal gets in the way
+            auto const& border = above ? m_high : m_low;
+            auto it = border.find(col(x));
+            if (it == border.end()) return;
+            float top = -1e9f;
+            for (size_t i = 0; i + 1 < bends.size(); ++i) for (float at : {x - 15, x, x + 15}) {
+                auto const &a = bends[i], &b = bends[i + 1];
+                if (b.x > a.x && at >= a.x - 1 && at <= b.x + 1) top = std::max(top, a.h + (b.h - a.h) * (at - a.x) / (b.x - a.x));
+            }
+            if (top < -1e8f) return;
+            Shape post;
+            for (float h = top + room + (how == 1 ? 72.f : 45.f); h - 15 < dir * it->second && post.size() < 30; h += 30) {
+                Part const b{id::Block, x, dir * h};
+                if (b.dy > kGround + 16 && clear(b, 0, 0, (room - 2 * box) * .4f)) post.push_back(b);
+            }
+            add(outline(post));
+        };
+        for (size_t i = 0; i + 1 < bends.size(); ++i) {
+            auto const &a = bends[i], &b = bends[i + 1];
+            float const len = b.x - a.x, rise = b.h - a.h;
+            if (len < 2) continue;
+            bool const level = std::abs(rise) < len * .5f;
+            double const t = time((a.x + b.x) / 2);
+            bool const opened = open(t);
+            if (opened != was) seal(opened ? a.x - 15 : a.x + 15, manner(opened ? time(a.x - 20) : t));
+            was = opened;
+            if (opened) { corner(bends, i, above, room, box, t); continue; }
+            int const how = manner(t), n = std::max(1, int(std::lround(len / kCell)));
+            float const cell = len / float(n), scale = cell / kCell;
+            Shape s, behind;
+            for (int k = 0; k < n; ++k) {
+                float const x = a.x + cell * (float(k) + .5f), h = a.h + room + rise * (float(k) + .5f) / float(n);
+                if (level) {
+                    s.push_back({id::Block, x, dir * (h + 15), 0, 0, false, scale});
+                    if (how == 1) s.push_back({id::Block, x, dir * (h + 45), 0, 0, false, scale});
+                    if (how == 2) behind.push_back({id::Block, x, dir * (h + 90), 0, 0, false, scale});
+                } else {
+                    bool const falls = (rise > 0) != above; // as seen on screen
+                    s.push_back({id::Slope, x, dir * h, rot, 0, falls, 1, scale});
+                    if (how == 1) s.push_back({id::Block, x, dir * (h + cell), 0, 15, false, 1, scale});
+                    if (how == 2) behind.push_back({id::Slope, x, dir * (h + 75), rot, 0, falls, 1, scale});
+                }
+            }
+            if (level) { s = outline(s); behind = outline(behind); }
+            add(s);
+            add(behind);
+            // Teeth on the level parts, as big as there is room for.
+            float const spare = room - box;
+            if (level && len > 44 && spare > 15) {
+                bool const big = spare > 32;
+                int const m = std::max(1, int((len - 8) / kCell));
+                Shape teeth;
+                for (int k = 0; k < m; ++k) teeth.push_back({big ? id::Spike : id::SmallSpike, (a.x + b.x) / 2 + kCell * (float(k) - float(m - 1) / 2), dir * (a.h + room - (big ? 15.f : 7.f)), rot});
+                std::erase_if(teeth, [&](Part const& p) { return !clear(p, 0, 0, std::min(8.f, spare - (big ? 24.f : 11.f))); });
+                add(teeth);
+            }
+        }
+        if (!was) seal(bends.back().x - 15, manner(time(bends.back().x - 15)));
+    }
+    // In the open parts only the turns are marked: a point where the wave comes closest, a saw in the hollows.
+    void corner(std::vector<Bend> const& bends, size_t i, bool above, float room, float box, double t) {
+        if (i == 0) return;
+        auto const &a = bends[i - 1], &b = bends[i], &c = bends[i + 1];
+        float const dir = above ? 1.f : -1.f, m = std::max(3.f, (room - box) / 2);
+        bool const falls = b.h - a.h < (a.x - b.x) * .5f, rises = c.h - b.h > (c.x - b.x) * .5f;
+        float y;
+        if (falls && rises) {
+            int const reach = std::clamp(int(std::min(b.x - a.x, c.x - b.x) / kCell), 1, 3);
+            bool const post = idea(t, 63, 2) == 0;
+            for (int size = reach; size >= 1; --size) {
+                Shape const s = post ? island(size > 1 ? 2 : 1, above, false, true) : wedge(size, above);
+                if (settle(s, b.x, above, m, y) && fits(s, b.x, y, 4)) { place(s, b.x, y, above); return; }
+            }
+        } else if (!falls && !rises && std::min(b.x - a.x, c.x - b.x) > 40) {
+            Shape const s{{id::Saw[1], 0, 0}};
+            if (settle(s, b.x, above, m + 6, y) && fits(s, b.x, y, 4)) place(s, b.x, y, above);
+        }
+        (void)dir;
+    }
+
     // ---- gates ----
     std::vector<Event> events() const {
         std::vector<Event> out;
@@ -530,6 +742,7 @@ private:
             ++number;
             auto const& p = m_path[e.at];
             if (p.y - p.half < kGround + 5) continue; // still on the run-up
+            if (p.mode == Mode::Wave && m_walled.contains(col(p.x))) continue; // the walls see to it
             int const ph = int(std::floor((p.t - m_line.origin) / (m_line.beat * 8)));
             if (ph != phrase) { phrase = ph; nth = 0; }
             aim(windowFor(p.t, nth++));
@@ -614,7 +827,7 @@ private:
             auto const& h = above ? m_high : m_low;
             float before = -1;
             for (auto const& [c, y] : h) {
-                if (above && c < start + 14) continue;
+                if (above && c < start + 14 && !m_walled.contains(c)) continue;
                 float const x = c * kCell + 15, out = above ? 30.f : -30.f;
                 Shape s;
                 bool const ground = !above && y <= kGround + 1;
@@ -641,7 +854,7 @@ private:
         int last[2] = {-1000, -1000};
         for (auto const& [c, e] : m_edge) {
             bool const flying = isFlying(m_at[c].front().mode);
-            if (!flying) continue;
+            if (!flying || m_walled.contains(c) || m_walled.contains(c + 1)) continue;
             for (bool above : {false, true}) {
                 int const since = c - last[above];
                 if (since < 9) continue;
@@ -721,6 +934,8 @@ private:
     std::map<int, std::vector<Box>> m_taken;
     std::map<int, std::vector<Placed>> m_solid;
     std::map<int, float> m_low, m_high;
+    bool m_walling = false;
+    std::set<int> m_walled; // columns where walls follow a wave on both sides
     std::set<std::pair<int, int>> m_cells;
     std::vector<Deck> m_decks;
     std::vector<Gate> m_gates;

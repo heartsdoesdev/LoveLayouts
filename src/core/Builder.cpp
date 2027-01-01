@@ -9,6 +9,7 @@ constexpr float kHalf = 15.f;
 constexpr float kPortalReach = 34.f, kSpeedReach = 40.f;
 constexpr float kTall = kLane + kCell * 4;
 constexpr double kArm = 0.009;    // orbs go down about two ticks before the click
+constexpr double kRealHold = 0.15; // anything shorter is a tap
 constexpr double kLongHold = 0.3; // holds longer than this want a dash orb
 }
 
@@ -121,6 +122,30 @@ void LiveBuilder::replan(double t) {
     }
 }
 
+// How long a click lasts in a wave or a ship. Real holds are kept to the letter. A quick tap only says when to turn up;
+// real waves then turn back down in rhythm, and early enough to stay in their lane. So that's what this works out.
+double LiveBuilder::flyHold(PlayerSample const& p, Tap const& tap) {
+    if (tap.dur >= kRealHold) return tap.dur;
+    double const next = m_tap < m_line.taps.size() ? m_line.taps[m_tap].t - p.t : m_line.end - p.t; // m_tap is already the one after
+    double const gap = std::clamp(next, .05, 1.2);
+    double const v = m_path.size() > 1 ? std::max(200.0, double(p.x - m_path[m_path.size() - 2].x) / std::max(1e-4, p.t - m_path[m_path.size() - 2].t)) : 311.0;
+    // Where to be when the next click comes: a figure of four clicks that repeats, a little higher or lower each time.
+    constexpr float figures[6][4] = {{0, 0, 0, 0}, {0, 1.5f, 3, 1.5f}, {0, 2, 0, 2}, {0, -1.5f, 0, 1.5f}, {0, 0, 2.5f, 2.5f}, {1, 2, 3, 0}};
+    int const ph = phrase(p.t);
+    if (ph != m_wavePhrase) { m_wavePhrase = ph; m_waveIndex = 0; }
+    float const aim = kLane - kCell * (1.5f - m_raise * .5f) + kCell * figures[phraseChoice(m_ideas, ph, 27, 6)][m_waveIndex++ % 4];
+    double const sign = p.flipped ? -1 : 1;
+    // A ship answers slowly: half the time up and half down keeps it level, corrected for where it is and where it's heading.
+    double const want = p.mode == Mode::Ship ? gap * (.5 + sign * (aim + 45 - p.y) / 420 - sign * p.vy / 1400) : (gap + sign * (aim - p.y) / v) / 2;
+    double const least = std::min(.05, gap / 3), low = std::max(least, gap * .22), high = gap * .78;
+    double hold = std::clamp(want, low, high);
+    for (double step : {m_line.beat / 4, m_line.beat / 8}) { // turn on the beat if there is one close by
+        double const at = m_line.origin + step * std::round((p.t + hold - m_line.origin) / step) - p.t;
+        if (at >= low && at <= high && std::abs(at - hold) < step * .6) { hold = at; break; }
+    }
+    return hold;
+}
+
 // Will the button be down at this moment?
 bool LiveBuilder::heldAt(double t) const {
     if (m_down && t < m_release) return true;
@@ -146,6 +171,11 @@ void LiveBuilder::steer(Step& out, PlayerSample const& p, double until) {
     bool const markSoon = m_mode < m_line.modes.size() && m_line.modes[m_mode].t - p.t < 0.3;
     if (wave) {
         m_roof = m_floor = 0;
+        // The next click or release may well turn it round in time. Only when neither does is a portal needed.
+        double const turn = m_down ? m_release - p.t : until;
+        auto const& was = m_path[m_path.size() > 1 ? m_path.size() - 2 : 0];
+        double const there = p.y + (p.t > was.t ? (p.y - was.y) / (p.t - was.t) : p.vy) * std::min(turn, 3.0);
+        if (there > kGround + 50 && there < high + kCell * 3.5f) return;
         bool const danger = (p.y < low - 12 && p.vy < 0) || (p.y > high + kCell * 3 && p.vy > 0);
         if (danger ? p.t - m_lastSteer < 0.22 || p.t - m_portalAt < 0.12 : !settled || markSoon || until < 0.04) return;
         // Give each flip time to carry the wave somewhere before allowing another.
@@ -398,9 +428,9 @@ void LiveBuilder::tick(PlayerSample const& p, Step& out) {
         if (m_down) press(out, p.t, false);
         press(out, p.t, true);
         m_pressSpot = {p.x, p.y};
-        m_release = p.t + tap.dur;
         m_armed = false;
         ++m_tap;
+        m_release = p.t + (p.mode == Mode::Wave || p.mode == Mode::Ship ? flyHold(p, tap) : tap.dur);
         // Tighter layouts take more of their clicks in mid-air.
         // But never too many in a row: touching a block puts everyone back in the same place.
         int const most = m_cfg.difficulty < 0.34 ? 1 : m_cfg.difficulty < 0.67 ? 2 : std::min(3, knowledge().orbsInARow);
