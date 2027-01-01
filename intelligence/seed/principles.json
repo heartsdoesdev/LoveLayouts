@@ -79,6 +79,16 @@
    "title": "711 wave parts from 467 community levels, 21 official levels and Wasureta Layout",
    "url": "https://github.com/Blockbuster2398/GD-GPT-Automatic-Level-generation-for-Geometry-Dash-Levels-",
    "how": "measured: level files read exactly, the wave's route solved from the hitboxes"
+  },
+  "ashley": {
+   "title": "Ashley Wave Trials, showcase video",
+   "url": "https://www.youtube.com/watch?v=1fAMv15ecuk",
+   "how": "watched: 24 frames over the level, every 0.15 to 0.18 s in two stretches; no sound"
+  },
+  "ghost": {
+   "title": "Ghost, solo extreme demon layout, video",
+   "url": "https://www.youtube.com/watch?v=eWQ_0s97jKc",
+   "how": "watched: 24 frames over the layout; no sound"
   }
  },
  "records": [
@@ -893,6 +903,51 @@
    "tags": [
     "wave",
     "measured"
+   ],
+   "data": {},
+   "status": "observation"
+  },
+  {
+   "source": "ashley",
+   "category": "pattern",
+   "name": "One wall follows, the other stays level",
+   "description": "From 43.6 to 46.5 s the ceiling traces the wave's route while the floor is level, with a saw in every dip.",
+   "mode": "wave",
+   "tier": "extreme demon",
+   "confidence": 0.6,
+   "tags": [
+    "watched",
+    "shapes"
+   ],
+   "data": {},
+   "status": "observation"
+  },
+  {
+   "source": "ashley",
+   "category": "pattern",
+   "name": "Small saws along a fast zigzag",
+   "description": "Around 58.2 s the fast clicks run between two rows of small saws instead of spikes.",
+   "mode": "wave",
+   "tier": "extreme demon",
+   "confidence": 0.6,
+   "tags": [
+    "watched",
+    "shapes"
+   ],
+   "data": {},
+   "status": "observation"
+  },
+  {
+   "source": "ghost",
+   "category": "structure",
+   "name": "Long rows of outlined blocks",
+   "description": "The layout is built from floating rows of three to eight outlined blocks, some with a leg or a few spikes, with outlined gears and a lot of empty space between them.",
+   "mode": null,
+   "tier": "extreme demon",
+   "confidence": 0.6,
+   "tags": [
+    "watched",
+    "shapes"
    ],
    "data": {},
    "status": "observation"

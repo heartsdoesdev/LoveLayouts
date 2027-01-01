@@ -476,7 +476,8 @@ private:
     // distance, and turn where it turns. Where the clicks come too fast for that they stay level, with teeth.
     struct Bend { float x, h; };
     // The wall on one side as a line of slopes and level stretches. Heights count away from the path.
-    std::vector<Bend> wall(int from, int to, float x0, float x1, float dir, float smallest) const {
+    // Where loose(x) says so the wall keeps its distance instead, and the dips it skips are reported.
+    template <class L> std::vector<Bend> wall(int from, int to, float x0, float x1, float dir, float smallest, L&& loose, std::vector<Bend>& dips) const {
         int const n = int(x1 - x0) + 1;
         std::vector<float> f(static_cast<size_t>(n));
         for (int i = 0, k = from; i < n; ++i) {
@@ -506,6 +507,21 @@ private:
             int const l = std::max(0, a - 14), h = std::min(n - 1, i + 13);
             bool const deep = f[size_t(l)] > f[size_t(a)] + 10 && f[size_t(h)] > f[size_t(std::max(a, i - 1))] + 10;
             if (!deep) for (int k = a; k < i; ++k) f[size_t(k)] = bridged[size_t(k)];
+        }
+        for (int i = 0; i < n;) {
+            if (!loose(x0 + float(i))) { ++i; continue; }
+            int const a = i;
+            while (i < n && loose(x0 + float(i))) ++i;
+            int const b = i - 1;
+            if (b - a < 150) continue;
+            auto const wideAway = sweep(sweep(f, 150, true), 150, false);
+            auto const near_ = f;
+            for (int k = a; k <= b; ++k)
+                f[size_t(k)] = std::max(near_[size_t(k)], std::min({wideAway[size_t(k)], near_[size_t(a)] + float(k - a), near_[size_t(b)] + float(b - k)}));
+            for (int k = a + 12; k <= b - 12; ++k) {
+                float const h = near_[size_t(k)];
+                if (f[size_t(k)] - h > 44 && h <= near_[size_t(k - 1)] && h < near_[size_t(k + 1)] && h < near_[size_t(k - 10)] && h < near_[size_t(k + 10)]) dips.push_back({x0 + float(k), h});
+            }
         }
         struct Run { int a, b, way; };
         auto runs = [&] {
@@ -578,7 +594,9 @@ private:
     }
     template <class T, class O> void side(int from, int to, float x0, float x1, bool above, float room, float box, T&& time, O&& open) {
         float const dir = above ? 1.f : -1.f, rot = above ? 180.f : 0.f;
-        auto const bends = wall(from, to, x0, x1, dir, 40);
+        std::vector<Bend> dips;
+        // Now and then only one wall follows the route, while the other stays level with a saw in every dip.
+        auto const bends = wall(from, to, x0, x1, dir, 40, [&](float x) { double const t = time(x); return !open(t) && idea(t, 64, 3) == 0 && (idea(t, 65, 2) == 0) == above; }, dips);
         // The wall goes on in one manner for a good while: a plain edge, a thick one, or a second edge behind the first.
         auto manner = [&](double t) { return int(phraseChoice(m_cfg.seed, int(std::floor((t - m_line.origin) / (m_line.beat * 16))), 62, 3)); };
         auto add = [&](Shape const& s) {
@@ -647,6 +665,17 @@ private:
                 for (int k = 0; k < m; ++k) teeth.push_back({big ? id::Spike : id::SmallSpike, (a.x + b.x) / 2 + kCell * (float(k) - float(m - 1) / 2), dir * (a.h + room - (big ? 15.f : 7.f)), rot});
                 std::erase_if(teeth, [&](Part const& p) { return !clear(p, 0, 0, std::min(8.f, spare - (big ? 24.f : 11.f))); });
                 add(teeth);
+            }
+        }
+        for (auto const& d : dips) {
+            float y, level = 1e9f;
+            for (size_t i = 0; i + 1 < bends.size(); ++i) if (d.x >= bends[i].x && d.x <= bends[i + 1].x && bends[i + 1].x > bends[i].x)
+                level = bends[i].h + (bends[i + 1].h - bends[i].h) * (d.x - bends[i].x) / (bends[i + 1].x - bends[i].x) + room;
+            for (int size : {2, 1, 0}) {
+                Shape const saw{{id::Saw[size], 0, 0}};
+                if (!settle(saw, d.x, above, std::max(2.f, (room - 2 * box) * .45f), y) || dir * y + id::SawRadius[size] > level + 8 || !fits(saw, d.x, y, 2)) continue;
+                place(saw, d.x, y, above);
+                break;
             }
         }
         if (!was) seal(bends.back().x - 15, manner(time(bends.back().x - 15)));
@@ -752,6 +781,8 @@ private:
                 if (now <= m_target) continue;
                 struct Best { float score = 1e9f; Shape s; float x = 0, y = 0; bool above = false; } best;
                 bool const spiky = idea(p.t, 41, 3) > 0;
+                // Real layouts are mostly rows of three blocks and up. Worth a little timing, but less the tighter it gets.
+                float const broad = std::min(1.1f, .1f + .07f * float(m_target));
                 auto attempt = [&](Shape const& s, float x, bool above, float bonus, float extra = 0) {
                     float y;
                     if (!settle(s, x, above, m_margin + extra, y) || !fits(s, x, y, m_space * .5f)) return;
@@ -772,9 +803,9 @@ private:
                             attempt(band ? chevron(size, above) : wedge(size, above), x + shift, above, .3f * float(size));
                         }
                     if (p.mode == Mode::Wave && idea(p.t, 43, 3) == 0) attempt({{id::Saw[1], 0, 0}}, x, above, 2.f);
-                    for (int w : {4, 3, 2, 1}) for (float shift : {0.f, 15.f * float(w)})
+                    for (int w : {6, 5, 4, 3, 2, 1}) for (float shift : {0.f, 15.f * float(w), -15.f * float(w)})
                         for (bool tips : {false, true}) // the section's own style first, the other if it's needed
-                            attempt(island(w, above, sign < 0, tips || w == 1), x + shift, above, .25f * float(w) + (tips == spiky ? 1.5f : 0.f)
+                            attempt(island(w, above, sign < 0, tips || w == 1), x + shift, above, broad * float(w) + (tips == spiky ? 1.5f : 0.f)
                                 - (p.mode == Mode::Wave ? 6.f : 0.f)); // slopes come first for the wave
                 }
                 // Jumping too early: something low overhead just before the edge.

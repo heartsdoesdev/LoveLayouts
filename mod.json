@@ -3,7 +3,7 @@
     "gd": { "win": "2.2091" },
     "id": "hearts.lovelayouts",
     "name": "Love Layouts",
-    "version": "v0.10.1",
+    "version": "v0.10.2",
     "developer": "Love Studios",
     "description": "Tap along to a song and get a playable layout built around your clicks.",
     "tags": ["editor", "offline"],
