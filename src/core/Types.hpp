@@ -16,6 +16,22 @@ inline bool isFlying(Mode m) {
     return m == Mode::Ship || m == Mode::Wave || m == Mode::Ufo || m == Mode::Swing;
 }
 
+// Without free camera the game closes these modes in between a floor and a ceiling of its own. Where those are
+// depends only on how high the portal was. Cube and robot have neither.
+struct Band {
+    float lo = -1e6f, hi = 1e6f;
+    bool locked() const { return hi < 1e5f; }
+    float mid() const { return (lo + hi) / 2; }
+};
+inline Band bandFor(Mode m, float portalY) {
+    if (m == Mode::Cube || m == Mode::Robot || m == Mode::Auto) return {};
+    float const height = kCell * (m == Mode::Ball ? 8.f : m == Mode::Spider ? 9.f : 10.f);
+    float const cell = (portalY - height / 2) / kCell;
+    float lo = float(int(cell)) * kCell; // never below zero, so this rounds down
+    if (lo < kGround) lo = kGround;
+    return {lo, lo + height};
+}
+
 // All times are seconds from the start of the level.
 struct Tap { double t = 0, dur = 0; double end() const { return t + dur; } };
 struct ModeMark { double t = 0; Mode mode = Mode::Auto; };

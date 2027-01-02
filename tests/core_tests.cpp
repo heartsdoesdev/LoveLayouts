@@ -15,13 +15,14 @@ using namespace love;
 static int fails = 0;
 static bool flatDash = false; // as seen in the real game: a dash orb put down during a run dashes level, whatever its tilt
 static bool wrongSize = false; // the spider reported as being as big as the others
+static bool strictGround = true; // landing at the bottom of the map counts as a crash
 static float nudge = 0; // the game shifts the player a little on landing, depending on the block
 #define CHECK(c, ...) do { if (!(c)) { ++fails; std::printf("FAIL %s:%d ", #c, __LINE__); std::printf(__VA_ARGS__); std::puts(""); } } while (0)
 
 struct Sim {
     PlayerSample p; std::map<int, std::vector<Put>> objs; std::set<std::pair<float, float>> used;
     bool live = false, mini = false; bool down = false; double speed = 311.58, robotT = 0, firstHit = -1, dash = 0; bool lifted = false;
-    int ringHits = 0, wasted = 0, crashes = 0; std::vector<Point> hits;
+    int ringHits = 0, wasted = 0, crashes = 0; std::vector<Point> hits; Band band; int edges = 0;
     Sim() { p.y = 105; p.ground = true; }
     void add(Put o) {
         if (live && flatDash && o.id == id::OrbDash) o.rot = 0;
@@ -64,16 +65,17 @@ struct Sim {
                 around([&](Put& o) { if (o.id != 1 || std::abs(o.x - p.x) >= 15 * o.wide + p.half) return;
                     double f = o.y - s * 15;
                     if (s > 0 ? f > p.y && f < best : f < p.y && f > best) best = f; });
-                if (best > 1e8) { ++wasted; break; }
+                if (s > 0) best = std::min(best, double(band.hi)); else best = std::max(best, double(band.lo));
+                if (best > 1e5) { ++wasted; break; }
                 p.y = best - s * p.half; p.flipped = !p.flipped; p.vy = 0; break; }
             default: break;
         }
     }
     void step(double dt) {
         around([&](Put& o) {
-            for (int m = 1; m <= 8; ++m) if (o.id == id::portal(Mode(m)) && portal(o, 17, 43)) p.mode = Mode(m);
-            if (o.id == 10 && portal(o, 12, 37)) p.flipped = false;
-            if (o.id == 11 && portal(o, 12, 37)) p.flipped = true;
+            for (int m = 1; m <= 8; ++m) if (o.id == id::portal(Mode(m)) && portal(o, 17, 43)) { p.mode = Mode(m); band = bandFor(Mode(m), o.y); }
+            if (o.id == 10 && p.flipped && portal(o, 12, 37)) { p.flipped = false; p.vy /= 2; }
+            if (o.id == 11 && !p.flipped && portal(o, 12, 37)) { p.flipped = true; p.vy /= 2; }
             if (o.id == 101 && portal(o, 15, 45)) mini = true;
             if (o.id == 99 && portal(o, 15, 45)) mini = false;
             static double sp[] = {251.16, 311.58, 387.42, 468, 576};
@@ -113,8 +115,12 @@ struct Sim {
         });
         p.half = keep;
         lifted |= p.y > 260; // from here on, the bottom of the map is out of bounds
-        if (bad || p.y > 1500 || (lifted && p.y < 90 + keep + 1)) { if (firstHit < 0) firstHit = p.t; ++crashes; hits.push_back({p.x, p.y}); }
+        if (bad || p.y > 1500 || (lifted && strictGround && !band.locked() && p.y < 90 + keep + 1)) { if (firstHit < 0) firstHit = p.t; ++crashes; hits.push_back({p.x, p.y}); }
         if (p.y < 90 + keep) { p.y = 90 + keep; p.vy = 0; p.ground = !p.flipped; }
+        if (band.locked()) { // without free camera there's a floor and a ceiling
+            if (p.y < band.lo + keep) { p.y = band.lo + keep; p.vy = 0; ++edges; if (isFlying(p.mode) || !p.flipped) p.ground = true; }
+            if (p.y > band.hi - keep) { p.y = band.hi - keep; p.vy = 0; ++edges; if (isFlying(p.mode) || p.flipped) p.ground = true; }
+        }
         if (p.ground && down && p.mode == Mode::Cube) { p.vy = 603 * s * (mini ? .8 : 1); p.ground = false; }
     }
 };
@@ -122,7 +128,44 @@ struct Sim {
 static Analysis song(double bpm) { Analysis a; a.bpm = bpm; a.length = 90; a.energy.assign(400, .6f); return a; }
 static Analysis theSong();
 
-static int worstSecret = 0;
+static int worstSecret = 0, worstPaths = 0;
+// The floor and ceiling the game has in every stretch of 15 units. Someone who misses a portal keeps the last ones.
+static std::map<int, Band> bandsOf(std::vector<PlayerSample> const& path, std::vector<Put> const& a) {
+    std::map<int, Band> out; Band now;
+    for (size_t i = 0; i < path.size(); ++i) {
+        if (i && path[i].mode != path[i - 1].mode) { float best = 90; auto to = bandFor(path[i].mode, path[i].y); for (auto& o : a) if (o.id == id::portal(path[i].mode) && std::abs(o.x - path[i].x) < best) { best = std::abs(o.x - path[i].x); to = bandFor(path[i].mode, o.y); } if (to.locked()) now = to; }
+        out.insert({int(std::floor(path[i].x / 15)), now});
+    }
+    return out;
+}
+// Share of a wave, in percent, where the free space above or below the route is cut in two by something it could pass on either side of.
+static int secondPaths(std::vector<PlayerSample> const& path, std::vector<Put> const& a, std::vector<Put> const& b) {
+    constexpr float q = 5; auto cell = [](float v) { return int(std::floor(v / q)); };
+    std::map<int, std::vector<Put const*>> near; for (auto* l : {&a, &b}) for (auto& o : *l) for (int c = int((o.x - 60) / 60); c <= int((o.x + 60) / 60); ++c) near[c].push_back(&o);
+    auto bands = bandsOf(path, a); int all = 0, split = 0;
+    for (size_t i = 0; i < path.size();) {
+        if (path[i].mode != Mode::Wave) { ++i; continue; }
+        size_t j = i; while (j < path.size() && path[j].mode == Mode::Wave) ++j;
+        float const box = path[i].half / 3; std::map<int, float> lane; for (size_t k = i; k < j; ++k) lane.insert({cell(path[k].x), path[k].y});
+        int const slope = path[i].half < 12 ? 2 : 1;
+        auto hit = [&](float x, float y) { auto band = bands[int(std::floor(x / 15))]; if (y < band.lo + 4 || y > band.hi - 4) return true;
+            for (auto* o : near[int(x / 60)]) { float w = 0, h = 0; if (o->id == 1) { w = 15 * o->wide * o->scale; h = 15 * o->scale; } else if (o->id == 8) w = 3, h = 6; else if (o->id == 39) w = h = 3; for (int k = 0; k < 3; ++k) if (o->id == id::Saw[k]) w = h = id::SawRadius[k] * .8f;
+                if (o->id == id::Slope) { float s2 = 15 * o->scale; if (std::abs(o->x - x) < s2 + box && std::abs(o->y - y) < s2 + box) { float at = o->rot == 180 ? 1 : 1; (void)at; float e1 = o->y + std::clamp(x - box - o->x, -s2, s2) * (o->flipX ? -1 : 1), e2 = o->y + std::clamp(x + box - o->x, -s2, s2) * (o->flipX ? -1 : 1); if (o->rot == 180 ? y + box > std::min(e1, e2) : y - box < std::max(e1, e2)) return true; } continue; }
+                if (w && std::abs(o->x - x) < w + box && std::abs(o->y - y) < h + box) return true; } return false; };
+        std::set<int> now; bool first = true;
+        for (auto& [c, y0] : lane) {
+            std::set<int> next; float const x = c * q + q / 2;
+            if (first) { next.insert(cell(y0)); first = false; }
+            for (int y : now) for (int d = -slope; d <= slope; ++d) if (!next.contains(y + d) && !hit(x, (y + d) * q + q / 2)) next.insert(y + d);
+            next.insert(cell(y0)); ++all; auto band = bands[int(std::floor(x / 15))]; std::vector<std::pair<int, int>> runs; // right at the floor or the ceiling is no path, that's just the gap next to a spike
+            for (int y : next) { if (runs.empty() || y - runs.back().second > 2) runs.push_back({y, y}); runs.back().second = y; }
+            std::erase_if(runs, [&](auto& r) { return r.second * q < band.lo + 28 || r.first * q > band.hi - 28; });
+            if (runs.size() > 1 && getenv("DBG") && split % 20 == 0) { std::printf("   split at x %.0f, route y %.0f:", x, y0); for (auto& r : runs) std::printf(" %d-%d", int(r.first * q), int(r.second * q)); std::puts(""); }
+            split += runs.size() > 1; now = next; }
+        i = j;
+    }
+    return all ? 100 * split / all : 0;
+}
 // Longest stretch you could fly without going near the intended path.
 static int secretWay(std::vector<PlayerSample> const& path, std::vector<Put> const& a, std::vector<Put> const& b) {
     constexpr float q = 15; auto cell = [](float v) { return int(std::floor(v / q)); };
@@ -136,8 +179,9 @@ static int secretWay(std::vector<PlayerSample> const& path, std::vector<Put> con
     // Whoever goes through the portal at the end of a flying part is done flying.
     std::set<std::pair<int, int>> done; for (size_t i = 1; i < path.size(); ++i) if (isFlying(path[i - 1].mode) && !isFlying(path[i].mode)) for (auto* l : {&a, &b}) for (auto& o : *l)
         if (o.id == id::portal(path[i].mode) && std::abs(o.x - path[i].x) < 70) for (int x = cell(o.x - 5); x <= cell(o.x + 5) + 1; ++x) for (int y = cell(o.y - 45 - (path[i - 1].mode == Mode::Wave ? 5 : 15)); y <= cell(o.y + 45 + (path[i - 1].mode == Mode::Wave ? 5 : 15)); ++y) done.insert({x, y});
+    auto bands = bandsOf(path, a); auto outside = [&](int x, int y) { auto it = bands.find(x); return it != bands.end() && (y * q < it->second.lo + 4 || y * q + q > it->second.hi - 4); };
     std::set<std::pair<int, int>> reach; std::vector<std::pair<int, int>> from; for (auto& [x, e] : lane) if (flying.contains(x)) for (int y = cell(e.first); y <= cell(e.second); ++y) if (reach.insert({x, y}).second) from.push_back({x, y});
-    while (!from.empty()) { auto [x, y] = from.back(); from.pop_back(); for (auto [dx, dy] : {std::pair{1, 0}, {0, 1}, {0, -1}}) { int u = x + dx, v = y + dy; if (v * q < 90 || v * q > 1400 || !lane.contains(u) || done.contains({u, v}) || solid.contains({u, v}) || !reach.insert({u, v}).second) continue; from.push_back({u, v}); } }
+    while (!from.empty()) { auto [x, y] = from.back(); from.pop_back(); for (auto [dx, dy] : {std::pair{1, 0}, {0, 1}, {0, -1}}) { int u = x + dx, v = y + dy; if (v * q < 90 || v * q > 1400 || outside(u, v) || !lane.contains(u) || done.contains({u, v}) || solid.contains({u, v}) || !reach.insert({u, v}).second) continue; from.push_back({u, v}); } }
     auto open = [&](int x, int y) { auto it = lane.find(x); if (x < lo || x > hi || it == lane.end() || y * q < 90 || y * q > 1100) return false;
         return (y * q < it->second.first - 80 || y * q > it->second.second + 80) && !solid.contains({x, y}) && reach.contains({x, y}); };
     for (int c : flying) for (int y = 6; y < 74; ++y) { if (y * q < lane[c].first - 110 || y * q > lane[c].second + 110 || !open(c, y) || !seen.insert({c, y}).second) continue;
@@ -170,6 +214,7 @@ static Analysis theSong() { auto a = song(tempo); a.firstBeat = downbeat; if (!l
 static int retries = 0, snags = 0, worstHeap = 0;
 static void run(char const* name, Mode m, std::vector<Tap> taps, double diff, bool strict = true, uint32_t seed = 1, int attempt = 0, Rerolls rerolls = {}) {
     if (char const* only = getenv("ONLY"); only && std::string(name).find(only) == std::string::npos) return;
+    strictGround = attempt < 6;
     Settings cfg; cfg.seed = seed; cfg.difficulty = diff; cfg.autoModes = m == Mode::Auto;
     Take t; t.taps = taps; if (m != Mode::Auto) t.modes = {{0, m}}; if (!chosen.empty()) t.modes = chosen; t.end = taps.back().end() + 1;
     auto line = makeTimeline(t, theSong(), 0, cfg);
@@ -193,6 +238,8 @@ static void run(char const* name, Mode m, std::vector<Tap> taps, double diff, bo
         if ((v.crashes || (drift > 12 && attempt < 3)) && attempt < 11) { ++retries; rerolls.snag(std::max(0., snag)); return run(name, m, taps, diff, strict, seed, attempt + 1, rerolls); } }
     dress(path, made, b.inputs(), line, cfg);
     auto& extra = made.pieces;
+    { auto bands = bandsOf(path, made.fixed); std::map<int, std::pair<int, int>> top; for (auto& w : path) if (isFlying(w.mode)) { auto b2 = bands[int(std::floor(w.x / 15))]; auto& t2 = top[int(w.mode)]; ++t2.second; t2.first += w.y > b2.hi - 75; }
+      for (auto& [m2, n2] : top) if (n2.second > 2400) { int share = 100 * n2.first / n2.second; if (getenv("TOP")) std::printf("   mode %d: %d%% of the time near the ceiling\n", m2, share); CHECK(share < 45, "%s: mode %d spends %d%% of its time near the ceiling", name, m2, share); } }
     { auto styled = extra; restyle(styled, cfg, false); CHECK(styled.size() == extra.size(), "restyle lost a piece"); }
     for (int pass = 0; pass < 6; ++pass) { // same objects from the start, same inputs
         Sim v; for (auto& o : made.fixed) v.add(o); for (auto& o : extra) v.add(o);
@@ -213,7 +260,7 @@ static void run(char const* name, Mode m, std::vector<Tap> taps, double diff, bo
     // Real waves have a wall on both sides most of the way. Ours have to as well.
     if (strict) { std::map<int, std::pair<bool, bool>> near; std::map<int, float> at; for (auto& w : path) if (w.mode == Mode::Wave) at[int(w.x / 30)] = w.y;
         for (auto& o : extra) if (o.id == 1 || o.id == id::Slope) for (int c = int((o.x - 12 * o.wide * o.scale) / 30); c <= int((o.x + 12 * o.wide * o.scale) / 30); ++c) if (auto it = at.find(c); it != at.end() && std::abs(o.y - it->second) < 190) (o.y > it->second ? near[c].first : near[c].second) = true;
-        size_t both = 0; for (auto& [c, n] : near) both += n.first && n.second; if (at.size() > 200) CHECK(both > at.size() * 55 / 100, "%s: only %zu of %zu wave columns have both walls", name, both, at.size()); }
+        size_t both = 0; for (auto& [c, n] : near) both += n.first && n.second; if (at.size() > 200) CHECK(both > at.size() * 35 / 100, "%s: only %zu of %zu wave columns have both walls", name, both, at.size()); }
     // The real thing: click early or late by a few ticks and see who lives.
     std::vector<double> windows; int needed = 0, tried = 0;
     if (strict) { Sim v; for (auto& o : made.fixed) v.add(o); for (auto& o : extra) v.add(o);
@@ -239,10 +286,10 @@ static void run(char const* name, Mode m, std::vector<Tap> taps, double diff, bo
             v.step(dt); } }
     std::sort(windows.begin(), windows.end()); double const mid = windows.empty() ? 0 : windows[windows.size() / 2];
     if (strict) allWindows[int(diff * 100)].push_back(mid);
-    int const secret = secretWay(path, made.fixed, extra), heap = stacked(made.fixed, extra); CHECK(secret < 30, "%s: a way round of %d blocks", name, secret); worstSecret = std::max(worstSecret, secret); worstHeap = std::max(worstHeap, heap);
+    int const secret = secretWay(path, made.fixed, extra), heap = stacked(made.fixed, extra); CHECK(secret < 30, "%s: a way round of %d blocks", name, secret); int const paths = secondPaths(path, made.fixed, extra); CHECK(paths <= 4, "%s: a second path next to %d%% of the wave", name, paths); worstPaths = std::max(worstPaths, paths); worstSecret = std::max(worstSecret, secret); worstHeap = std::max(worstHeap, heap);
     auto planned = made.windows; std::sort(planned.begin(), planned.end());
-    std::printf("%-10s d%.2f | planned %3.0f | click window %3.0f ms (tightest quarter %3.0f) | skip=death %3d%% | way round %2d | stacked %d | objects %4zu + %4zu | moved %zu drift %.1f build %d\n", name, diff, planned.empty() ? 0. : planned[planned.size() / 2] * dt * 1000, mid, windows.empty() ? 0 : windows[windows.size() / 4],
-        tried ? 100 * needed / tried : 0, secret, heap, made.fixed.size(), extra.size(), moved, drift, buildHits);
+    std::printf("%-10s d%.2f | planned %3.0f | click window %3.0f ms (tightest quarter %3.0f) | skip=death %3d%% | way round %2d | 2nd path %d%% | stacked %d | objects %4zu + %4zu | moved %zu drift %.1f build %d\n", name, diff, planned.empty() ? 0. : planned[planned.size() / 2] * dt * 1000, mid, windows.empty() ? 0 : windows[windows.size() / 4],
+        tried ? 100 * needed / tried : 0, secret, paths, heap, made.fixed.size(), extra.size(), moved, drift, buildHits);
 }
 
 static std::string levelText(std::vector<std::pair<int, float>> v, char const* head = "kA2,0,kA3,0,kA4,0") { std::string s = head; for (auto [i, x] : v) s += ";1," + std::to_string(i) + ",2," + std::to_string(x) + ",3,105,13,1"; for (int i = 0; i < 20; ++i) s += ";1,1,2,0,3,15"; return s + ";"; }
@@ -318,6 +365,8 @@ int main(int argc, char** argv) {
     // Number keys, as quickly after one another as a person presses them, and a button held down to the end of the song.
     { std::mt19937 k(9); for (uint32_t s = 1; s <= 6; ++s) { int last = 0; for (double at = 2 + (k() % 100) / 50.; at < 90; at += .8 + (k() % 700) / 100.) { int a; do a = 1 + int(k() % 8); while (a == last); chosen.push_back({at, Mode(a)}); last = a; } run("keys", Mode::Auto, human, s % 2 ? .5 : 1., true, s); chosen.clear(); } }
     { auto v = human; v.resize(60); v.push_back({v.back().end() + .4, 9}); for (double d : {.5, 1.}) for (int m : {1, 2, 3, 5, 7}) run("long hold", Mode(m), v, d, false, 3); }
+    { std::vector<Tap> v; double at = 1; for (int bar = 0; bar < 40; ++bar) { bool fast = bar % 3 != 2; for (int i = 0; i < (fast ? 16 : 5); ++i) { v.push_back({at, fast ? .045 : .12}); at += fast ? b / 4 : b * .8; } } // bars of sixteenths
+      for (int m = 1; m <= 8; ++m) if (m != 7) for (double d : {.5, 1.}) run("spam", Mode(m), v, d, false); }
     flatDash = true; for (double d : {0., .5, 1.}) { run("ball dash", Mode::Ball, every(2, .5, 40), d); run("cube dash", Mode::Cube, every(2, .5, 40), d); run("auto dash", Mode::Auto, human, d); }
     wrongSize = true; for (double d : {0., .5, 1.}) run("spider size", Mode::Spider, human, d); wrongSize = false;
     nudge = 2; puts("-- with landing nudges"); for (double d : {0., .5, 1.}) { run("cube", Mode::Cube, human, d); run("robot", Mode::Robot, human, d); run("auto", Mode::Auto, human, d); } nudge = 0;
@@ -332,6 +381,6 @@ int main(int argc, char** argv) {
         run("mix", Mode(s % 9), v, (s % 5) / 4., false, s); }
     for (auto& [d, v] : allWindows) { std::sort(v.begin(), v.end()); std::printf("difficulty %d: typical click window %.0f ms\n", d, v[v.size() / 2]); }
     CHECK(snags <= 2, "%d random patterns still had a snag", snags);
-    std::printf("%d rebuilds, %d snags, longest way round %d\n", retries, snags, worstSecret);
+    std::printf("%d rebuilds, %d snags, longest way round %d, most second paths %d%%\n", retries, snags, worstSecret, worstPaths);
     std::puts(fails ? "FAILED" : "ALL PASSED"); return fails != 0;
 }

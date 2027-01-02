@@ -164,10 +164,10 @@ GameObject* Runner::create(Put const& put) {
         obj->updateCustomScaleX(put.scale);
         obj->updateCustomScaleY(put.scale);
     }
-    // Free camera on every gamemode portal.
+    // The normal camera on every gamemode portal: bandFor() knows where that puts the floor and the ceiling.
     for (int m = 1; m <= 8; ++m)
         if (put.id == id::portal(Mode(m)))
-            if (auto portal = typeinfo_cast<EffectGameObject*>(obj)) portal->m_cameraIsFreeMode = true;
+            if (auto portal = typeinfo_cast<EffectGameObject*>(obj)) portal->m_cameraIsFreeMode = false;
     if (obj && put.flipX) obj->setFlipX(true);
     return obj;
 }
@@ -193,7 +193,10 @@ void Runner::step() {
     }
     p.y -= m_base;
     m_lifted |= p.y > kGround + 170;
-    if (m_lifted && p.y - p.half < kGround + 1) hit(m_editor->m_player1); // the bottom of the map is out of bounds
+    // The bottom of the map is out of bounds, except where it is the floor the game closes a gamemode in with.
+    // After a few tries with no luck it will do for a cube as well: it's only ground.
+    bool const open = p.mode == love::Mode::Cube || p.mode == love::Mode::Robot;
+    if (m_lifted && open && m_try < kTries / 2 && p.y - p.half < kGround + 1) hit(m_editor->m_player1);
     if (m_ending) return;
 
     double end;

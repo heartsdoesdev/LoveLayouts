@@ -7,7 +7,6 @@ namespace love {
 namespace {
 constexpr float kHalf = 15.f;
 constexpr float kPortalReach = 34.f, kSpeedReach = 40.f;
-constexpr float kTall = kLane + kCell * 4;
 constexpr double kArm = 0.009;    // orbs go down about two ticks before the click
 constexpr double kRealHold = 0.15; // anything shorter is a tap
 constexpr double kLongHold = 0.3; // holds longer than this want a dash orb
@@ -53,7 +52,7 @@ void LiveBuilder::placeOrb(Step& out, PlayerSample const& p, Tap const& tap) {
     if (!m_inputs.empty() && std::abs(m_pressSpot.y - p.y) < 36)
         x += std::clamp(36.f - (p.x - m_pressSpot.x), 0.f, 28.f);
     ++m_orbRun;
-    float const off = p.y - kLane; // above or below the lane
+    float const off = p.y - lane(); // above or below the lane
     if (tap.dur >= kLongHold) { // a dash dead straight is the dullest thing there is: tilt it back towards the lane
         float tilt = off > 20 ? 12.f : off < -20 ? -14.f : m_rng() % 2 ? 7.f : -7.f;
         // The longer the hold the flatter, or it ends up off the top of the map.
@@ -92,7 +91,7 @@ void LiveBuilder::placeOrb(Step& out, PlayerSample const& p, Tap const& tap) {
     if (p.t - m_flippedSince < 0.4 || p.t - m_flipPortal < 0.25) orb = K; // a jump would slam back into where it came from
     else if (p.flipped) {
         if (above) orb = orb == G ? G : B;
-        else if (p.y < kLane - 20 && orb != G) orb = K; // a jump would go down, and there is no room
+        else if (p.y < lane() - 20 && orb != G) orb = K; // a jump would go down, and there is no room
     } else {
         if (above && orb != K) orb = K;
         else if (below && orb == K) orb = jump;
@@ -108,8 +107,8 @@ void LiveBuilder::takeOff(float surfaceY, Mode mode) {
         // Climb, stay level, step down, or wander: one direction for a whole phrase.
         int const trend = phraseChoice(m_ideas, ph, 12, 4);
         m_drop = trend == 0 ? -1 : trend == 1 ? 0 : trend == 2 ? 1 : (m_orbIndex + int(m_tap)) % 2 ? -1 : 1;
-        if (surfaceY < kLane - kCell * 3) m_drop = -1; // climb up into the lane
-        else if (surfaceY > kLane + kCell * 2) m_drop = std::max(m_drop, 1 + int(m_rng() % 2));
+        if (surfaceY < lane() - kCell * 3) m_drop = -1; // climb up into the lane
+        else if (surfaceY > lane() + kCell * 2) m_drop = std::max(m_drop, 1 + int(m_rng() % 2));
     }
 }
 
@@ -129,24 +128,28 @@ void LiveBuilder::replan(double t) {
 // How long a click lasts in a wave or a ship. Real holds are kept to the letter. A quick tap only says when to turn up;
 // real waves then turn back down in rhythm, and early enough to stay in their lane. So that's what this works out.
 double LiveBuilder::flyHold(PlayerSample const& p, Tap const& tap) {
-    if (tap.dur >= kRealHold) return tap.dur;
+    if (tap.dur >= (p.mode == Mode::Wave ? .36 : kRealHold)) return tap.dur;
     double const next = m_tap < m_line.taps.size() ? m_line.taps[m_tap].t - p.t : m_line.end - p.t; // m_tap is already the one after
     double const gap = std::clamp(next, .05, 1.2);
     double const v = m_path.size() > 1 ? std::max(200.0, double(p.x - m_path[m_path.size() - 2].x) / std::max(1e-4, p.t - m_path[m_path.size() - 2].t)) : 311.0;
-    // Where to be when the next click comes: a figure of four clicks that repeats, a little higher or lower each time.
-    constexpr float figures[6][4] = {{0, 0, 0, 0}, {0, 1.5f, 3, 1.5f}, {0, 2, 0, 2}, {0, -1.5f, 0, 1.5f}, {0, 0, 2.5f, 2.5f}, {1, 2, 3, 0}};
+    // Where to be when the next click comes. Real waves use nearly all the height there is, so each phrase gets a figure
+    // that does: shelves, stairs, one big sweep after another. 0 is as low as it goes, 1 as high.
+    constexpr float figures[7][4] = {{0, 0, 1, 1}, {0, .35f, .7f, 1}, {0, 1, 0, 1}, {1, .5f, 0, .5f}, {.5f, 1, .5f, 0}, {1, 1, 0, 0}, {.3f, .3f, .9f, .1f}};
     int const ph = phrase(p.t);
+    bool const ship = p.mode == Mode::Ship;
     // Fast clicks share a step of the figure, or the route would only ever tremble.
-    int const step = int(std::floor((p.t - m_line.origin) / (m_line.beat * (p.mode == Mode::Ship ? 2 : 1))));
+    int const step = int(std::floor((p.t - m_line.origin) / (m_line.beat * (ship || gap < m_line.beat * .6 ? 2 : 1))));
     if (ph != m_wavePhrase) { m_wavePhrase = ph; m_waveIndex = 0; m_waveStep = step; }
     else if (step != m_waveStep) { m_waveStep = step; ++m_waveIndex; }
-    float const wide = p.mode == Mode::Ship ? 1.7f : 1.f;
-    float const aim = kLane - kCell * (1.5f - m_raise * .5f) + kCell * wide * figures[phraseChoice(m_ideas, ph, 27, 6)][m_waveIndex % 4];
+    float const edge = ship ? 75.f : 48.f, swing = ship ? 0.f : float(std::min(gap * v / 2, 90.0));
+    float const bottom = m_band.lo + edge + 12 * m_raise, top = std::max(bottom, m_band.hi - edge - 14 * m_lower - swing);
+    float const aim = bottom + (top - bottom) * figures[phraseChoice(m_ideas, ph, 27, 7)][m_waveIndex % 4] + (p.flipped ? swing : 0);
     double const sign = p.flipped ? -1 : 1;
     // A ship answers slowly: half the time up and half down keeps it level, corrected for where it is and where it's heading.
-    double const want = p.mode == Mode::Ship ? gap * (.5 + sign * (aim + 45 - p.y) / 420 - sign * p.vy / 1400) : (gap + sign * (aim - p.y) / v) / 2;
+    double const want = ship ? gap * (.5 + sign * (aim - p.y) / 420 - sign * p.vy / 1400) : (gap + sign * (aim - p.y) / v) / 2;
     double const least = std::min(.05, gap / 3), low = std::max(least, gap * .22), high = gap * .78;
     double hold = std::clamp(want, low, high);
+    if (tap.dur >= kRealHold) return std::clamp(hold, tap.dur * .65, std::min(tap.dur * 1.35, std::max(tap.dur, high))); // a short hold stays one, give or take a third
     for (double step : {m_line.beat / 4, m_line.beat / 8}) { // turn on the beat if there is one close by
         double const at = m_line.origin + step * std::round((p.t + hold - m_line.origin) / step) - p.t;
         if (at >= low && at <= high && std::abs(at - hold) < step * .6) { hold = at; break; }
@@ -158,7 +161,7 @@ double LiveBuilder::flyHold(PlayerSample const& p, Tap const& tap) {
 bool LiveBuilder::heldAt(double t) const {
     if (m_down && t < m_release) return true;
     for (size_t i = m_tap; i < m_line.taps.size() && m_line.taps[i].t <= t; ++i)
-        if (t < m_line.taps[i].end()) return true;
+        if (t < m_line.taps[i].end() + (m_line.taps[i].dur < kRealHold ? .09 : 0)) return true; // quick taps last a little longer here, see flyHold()
     return false;
 }
 
@@ -169,54 +172,91 @@ bool LiveBuilder::waveSoon(PlayerSample const& p) const {
     return m_mode < m_line.modes.size() && m_line.modes[m_mode].mode == Mode::Wave && m_line.modes[m_mode].t - p.t < 0.25;
 }
 
-// Portals use the free camera, so flying modes have no invisible floor or roof to lean on.
-// Keep them in the lane with things you'd find in a level: ledges, pads, gravity portals.
-void LiveBuilder::steer(Step& out, PlayerSample const& p, double until) {
-    bool const wave = p.mode == Mode::Wave;
-    // Flying leaves nothing to chance, so a retry would go exactly the same way unless the lane itself moves.
-    float const low = kLane - kCell * ((wave ? 4.f : 2.5f) - m_raise), high = kLane + kCell * ((wave ? 6.f : 3.5f) - m_lower);
-    bool const settled = p.t - m_portalAt > 0.25 && p.t - m_lastSteer > 0.55;
+// The button, or a run of quick clicks, is about to push the player into the ceiling (or upside down, the floor).
+// Gravity turns round before that happens, so the same clicks now lead the other way.
+bool LiveBuilder::turnRound(Step& out, PlayerSample const& p, double until) {
+    if (p.x + kPortalReach - m_lastPortal <= 46) return false;
     bool const markSoon = m_mode < m_line.modes.size() && m_line.modes[m_mode].t - p.t < 0.3;
-    if (wave) {
+    if (markSoon || p.t - m_portalAt < 0.15) return false;
+    float const sign = p.flipped ? -1.f : 1.f;
+    float const room = (p.flipped ? p.y - m_band.lo : m_band.hi - p.y) - p.half;
+    if (p.vy * sign < 0 || (p.vy == 0 && !p.ground)) return false;
+    bool pushing = false;
+    if (p.mode == Mode::Ship) {
+        double const left = m_down ? m_release - p.t : 0;
+        pushing = left > .12 && room < 78 + 8 * m_lower;
+    } else if (p.mode == Mode::Ufo) {
+        // Every click throws it up by the same amount, so quick ones only ever climb.
+        double const next = m_tap + 1 < m_line.taps.size() ? m_line.taps[m_tap + 1].t - p.t : 1e9;
+        pushing = until < .3 && next < .75 && (room < 82 + 8 * m_lower || (p.flipped ? m_floor : m_roof) > 0);
+    }
+    if (!pushing || p.t - m_lastSteer < .4) return false;
+    portalPut(out, p, p.flipped ? id::GravityNormal : id::GravityUp, kPortalReach, 45, 311);
+    m_lastSteer = p.t;
+    return true;
+}
+
+// Keeps flying modes off the game's own floor and ceiling, with things you'd find in a level: ledges, pads, gravity portals.
+void LiveBuilder::steer(Step& out, PlayerSample const& p, double until) {
+    if (!m_band.locked()) return;
+    bool const markSoon = m_mode < m_line.modes.size() && m_line.modes[m_mode].t - p.t < 0.3;
+    bool const settled = p.t - m_portalAt > 0.25 && p.t - m_lastSteer > 0.55;
+    if (p.mode == Mode::Wave) {
         m_roof = m_floor = 0;
-        // The next click or release may well turn it round in time. Only when neither does is a portal needed.
-        double const turn = m_down ? m_release - p.t : until;
         auto const& was = m_path[m_path.size() > 1 ? m_path.size() - 2 : 0];
-        double const there = p.y + (p.t > was.t ? (p.y - was.y) / (p.t - was.t) : p.vy) * std::min(turn, 3.0);
-        if (there > kGround + 50 && there < high + kCell * 3.5f) return;
-        bool const danger = (p.y < low - 12 && p.vy < 0) || (p.y > high + kCell * 3 && p.vy > 0);
-        if (danger ? p.t - m_lastSteer < 0.22 || p.t - m_portalAt < 0.12 : !settled || markSoon || until < 0.04) return;
-        // Give each flip time to carry the wave somewhere before allowing another.
-        bool const rested = p.t - m_lastSteer > 1.6;
-        bool const under = p.y < low && p.vy < 0, over = p.y > high && p.vy > 0;
-        if ((rested && (under || over)) || danger || (p.ground && !m_down && until > 0.12)) {
-            // Which way up sends the wave back depends on whether it will be holding by then.
-            bool const wantUp = p.y < kLane, held = heldAt(p.t + 0.12);
-            bool const flip = wantUp != held;
-            if (flip == p.flipped) return; // the click already takes care of it
-            float dy = p.vy > 0 ? kPortalReach : -kPortalReach;
-            put(out, flip ? id::GravityUp : id::GravityNormal, p.x + kPortalReach, std::max(p.y + dy, kGround + 40));
-            m_lastSteer = p.t;
-        }
+        double const dt = p.t - was.t;
+        if (dt <= 0) return;
+        double const climb = (p.y - was.y) / dt, run = std::max(1.0, (p.x - was.x) / dt);
+        float const low = m_band.lo + 38 + 9 * m_raise, high = m_band.hi - 38 - 9 * m_lower;
+        // The next click or release may well turn it round in time. Only when neither does is a portal needed.
+        double const turn = m_down ? m_release - p.t : until, there = p.y + climb * std::min(turn, 3.0);
+        if (there > low - 12 && there < high + 12) return;
+        // A click or release that comes this soon is as good as any portal, and together they'd cancel out.
+        if (turn < .16 && there > m_band.lo + 16 && there < m_band.hi - 16) return;
+        // Quick clicks turn it round all the time, and flyHold() sees to it that they lead back. Portals would only pile up.
+        size_t const soon = m_tap + (until < .05 ? 1 : 0);
+        bool const quick = soon < m_line.taps.size() && m_line.taps[soon].t - p.t < .24 && (!m_down || m_release - p.t < .1);
+        if (quick && p.y > m_band.lo + 24 && p.y < m_band.hi - 24) return;
+        float const reach = kPortalReach * float(std::abs(climb) / run), limit = there > high ? high - p.y : p.y - low;
+        if (limit > reach + 8 || p.x + kPortalReach - m_lastPortal <= 46) return;
+        bool const wantUp = there < low, held = heldAt(p.t + 0.12), flip = wantUp != held;
+        if (flip == p.flipped) return; // the click already takes care of it
+        float const y = std::clamp(p.y + (climb > 0 ? reach : -reach), m_band.lo + 40, m_band.hi - 40);
+        m_lastPortal = p.x + kPortalReach;
+        put(out, flip ? id::GravityUp : id::GravityNormal, p.x + kPortalReach, y);
+        m_lastSteer = p.t;
         return;
     }
+    if (turnRound(out, p, until)) { m_roof = m_floor = 0; return; }
+    // Upside down is for getting out of the way, not for staying up there.
+    if (p.mode == Mode::Ufo && p.flipped && p.t - m_lastSteer > m_line.beat * 5 && !markSoon && until > .1 && p.x + kPortalReach - m_lastPortal > 46) {
+        portalPut(out, p, id::GravityNormal, kPortalReach, 45, 311);
+        m_lastSteer = p.t;
+        m_roof = m_floor = 0;
+        return;
+    }
+    // How deep it may sink changes every four beats, so the ledges form stairs instead of one long floor.
+    constexpr float steps[4][4] = {{0, 2, 1, 3}, {3, 1, 2, 0}, {0, 0, 3, 3}, {1, 3, 0, 2}};
+    int const four = int(std::floor((p.t - m_line.origin) / (m_line.beat * 4)));
+    float const sink = steps[phraseChoice(m_ideas, phrase(p.t), 28, 4)][size_t(std::max(0, four)) % 4];
+    float const low = m_band.lo + kCell * (1.5f + m_raise * .5f + sink), high = std::max(low + 110, m_band.hi - kCell * (1.5f + m_lower * .5f + (p.flipped ? sink : 0)));
     float const head = p.y + p.half, foot = p.y - p.half;
     if (m_roof > 0) {
         if (head < m_roof - 14 || head > m_roof + 12 || waveSoon(p)) m_roof = 0;
         else surface(out, m_roof, -1, p.x - p.half, p.x + kCell);
     } else if (p.vy > 0 && head > high && !p.dashing && !waveSoon(p)) {
         float next = std::ceil((head + 1.5f) / kCell) * kCell;
-        if (next - head < 16) { m_roof = next; surface(out, next, -1, p.x - p.half, p.x + kCell); }
+        if (next - head < 16 && next < m_band.hi - 1) { m_roof = next; surface(out, next, -1, p.x - p.half, p.x + kCell); }
     }
     if (m_floor > 0) {
         if (foot > m_floor + 14 || foot < m_floor - 12 || waveSoon(p)) m_floor = 0;
         else surface(out, m_floor, 1, p.x - p.half, p.x + kCell);
     } else if (p.vy < 0 && foot < low && !p.dashing && !waveSoon(p)) {
         float next = std::floor((foot - 1.5f) / kCell) * kCell;
-        if (foot - next < 16) { m_floor = next; surface(out, next, 1, p.x - p.half, p.x + kCell); }
+        if (foot - next < 16 && next > m_band.lo + 1) { m_floor = next; surface(out, next, 1, p.x - p.half, p.x + kCell); }
     }
     // Sliding along a ledge is dull: a pad throws it back up.
-    if (p.ground && m_wasGround && !p.flipped && settled && !markSoon && until > 0.16 && !m_down) {
+    if (p.ground && m_wasGround && !p.flipped && settled && !markSoon && until > 0.16 && !m_down && foot < m_band.mid()) {
         float const cell = std::round(foot / kCell) * kCell + kHalf;
         put(out, Put{p.mode == Mode::Ufo ? id::PadPink : id::PadYellow, p.x + 31, cell, 0, false, true});
         m_lastSteer = p.t;
@@ -230,6 +270,7 @@ void LiveBuilder::portalPut(Step& out, PlayerSample const& p, int id, float reac
     // On a platform, portals stand on it rather than through it.
     if (p.ground && !p.dashing) y = p.flipped ? p.y + p.half - 45 : p.y - p.half + 45;
     m_lastPortal = p.x + reach;
+    for (int m = 1; m <= 8; ++m) if (id == id::portal(Mode(m))) m_nextBand = bandFor(Mode(m), y);
     // Always upright. A tilted portal reaches further once the level starts with it than it did when it was put down
     // mid-run, so the player would change early and everything after it would shift.
     put(out, Put{id, p.x + reach, y});
@@ -271,6 +312,7 @@ void LiveBuilder::tick(PlayerSample const& p, Step& out) {
     m_trail.push_back({p.x, p.y, p.half});
     m_path.push_back(p);
     learnDash(p);
+    if (m_path.size() > 1 && m_path[m_path.size() - 2].mode != p.mode) m_band = m_nextBand;
     float const sign = p.flipped ? -1.f : 1.f;
     float const foot = p.y - sign * p.half;
 
@@ -332,6 +374,15 @@ void LiveBuilder::tick(PlayerSample const& p, Step& out) {
         portalPut(out, p, ids[kind], kPortalReach, 45, speed);
     }
 
+    // A cube upside down is a change of scenery. Left there, every quick part ends up as a row of clicks along the ceiling.
+    if ((p.mode == Mode::Cube || p.mode == Mode::Robot) && p.flipped && steady && p.t - m_flippedSince > m_line.beat * 6 && p.t - m_flipPortal > m_line.beat * 4
+        && untilTap > .06 && p.x - m_pressSpot.x > 22 && roomFor(kPortalReach)
+        && !(m_mode < m_line.modes.size() && m_line.modes[m_mode].t - p.t < .5)) {
+        portalPut(out, p, id::GravityNormal, kPortalReach, 45, speed);
+        m_flipPortal = p.t;
+        m_hasLanding = false;
+    }
+
     if (p.y > kLane - kCell * 2) m_lifted = true;
     bool const surfaces = !isFlying(p.mode);
     bool const hasTap = m_tap < m_line.taps.size();
@@ -367,11 +418,11 @@ void LiveBuilder::tick(PlayerSample const& p, Step& out) {
                 float gap = sign * (foot - next);
                 bool const change = m_mode < m_line.modes.size() && hasTap && std::abs(m_line.modes[m_mode].t - m_line.taps[m_tap].t) < 0.01 && m_orbRun < 3;
                 // A click that changes gamemode is best taken in the air, on an orb inside the portal.
-                bool soon = until < 0.16 && until > 0.03 && !nextLong && !m_airTap && !(change && m_lifted) && !(sign > 0 && foot > kTall);
+                bool soon = until < 0.16 && until > 0.03 && !nextLong && !m_airTap && !(change && m_lifted) && !(sign > 0 && foot > highest());
                 bool fellFar = sign * (m_lastSurface - next) >= m_drop * kCell - 1 && !(nextLong && until < 0.4);
-                bool leaving = sign < 0 ? next > kLane + kCell * 3.5f : m_lifted && next <= kLane - kCell * 3; // leaving the lane
+                bool leaving = sign < 0 ? next > highest() - 16 : (m_lifted || m_band.locked()) && next <= lowest() + 1; // leaving the lane
                 // Upside down, jumps go towards the bottom of the map: only land where there is room.
-                if (sign < 0 && next < kLane - kCell) soon = fellFar = false;
+                if (sign < 0 && next < lane() - kCell) soon = fellFar = false;
                 if (gap < 16 && (soon || fellFar || leaving)) {
                     m_hasLanding = true;
                     m_landing = next;
@@ -392,7 +443,7 @@ void LiveBuilder::tick(PlayerSample const& p, Step& out) {
         bool nextTwist = m_twist < m_line.twists.size() && m_line.twists[m_twist].t - p.t < 0.5;
         if (!nextMark && !nextTwist) {
             unsigned roll = m_rng() % 10;
-            int pad = until > 1.5 && roll < 3 ? id::PadRed : roll < 7 ? id::PadYellow : id::PadPink;
+            int pad = m_band.locked() ? id::PadPink : until > 1.5 && roll < 3 ? id::PadRed : roll < 7 ? id::PadYellow : id::PadPink;
             float cellY = std::round(foot / kCell) * kCell + sign * kHalf;
             put(out, Put{pad, p.x + 31, cellY, sign < 0 ? 180.f : 0.f, false, true});
         }
@@ -410,8 +461,8 @@ void LiveBuilder::tick(PlayerSample const& p, Step& out) {
             // Somewhere to teleport to, on the other side.
             float from = std::round(foot / kCell) * kCell;
             int n = 3 + int(m_rng() % 4);
-            if (sign < 0 && from - n * kCell < kLane - kCell * 4) n = 3; // not down onto the floor of the map
-            if (sign > 0 && from + n * kCell > kLane + kCell * 6) n = 3;
+            int const room = int((sign > 0 ? highest() - from : from - lowest()) / kCell + .1f); // never out onto the game's own floor or ceiling
+            n = std::clamp(n, 2, std::max(2, room));
             // The end of an earlier ceiling may still be overhead. That's where the teleport goes, so carry that one on.
             for (int k = 1; k < n; ++k) {
                 int const row = int(std::floor((from + sign * (kCell * float(k) + kHalf)) / kCell));
@@ -421,7 +472,8 @@ void LiveBuilder::tick(PlayerSample const& p, Step& out) {
             }
             for (int tries = 0; tries < 6; ++tries, ++n) {
                 float to = from + sign * kCell * n;
-                if (sign < 0 && to <= kGround + 1) break; // the ground will do
+                if (sign < 0 && to <= std::max(kGround, m_band.lo) + 1) break; // the ground will do
+                if (sign > 0 && to >= m_band.hi - 1) break;
                 if (crossed(std::floor(p.x / kCell) * kCell + kHalf, to + sign * kHalf)) continue;
                 surface(out, to, -sign, p.x - p.half, p.x + kCell);
                 break;
@@ -430,7 +482,7 @@ void LiveBuilder::tick(PlayerSample const& p, Step& out) {
             placeOrb(out, p, tap);
         else if ((p.mode == Mode::Ufo || p.mode == Mode::Ship) && std::abs(tap.t - m_markTime) < 0.02 && !p.ground)
             // The orb inside the portal: throws the new gamemode off towards the lane.
-            put(out, (p.y > kLane + 50) != p.flipped ? id::OrbBlack : id::OrbYellow, p.x, p.y);
+            put(out, (p.y > lane() + 50) != p.flipped ? id::OrbBlack : id::OrbYellow, p.x, p.y);
     } else if (m_armed && until <= 0) {
         if (m_down) press(out, p.t, false);
         press(out, p.t, true);

@@ -60,6 +60,11 @@ private:
     void steer(Step& out, PlayerSample const& p, double until);
     void portalPut(Step& out, PlayerSample const& p, int id, float reach, float minY, float speed);
     void takeOff(float surfaceY, Mode mode);
+    // The height everything is steered around, and how far up and down a platform may go.
+    float lane() const { return m_band.locked() ? m_band.mid() : kLane; }
+    float lowest() const { return m_band.locked() ? m_band.lo + kCell : kLane - kCell * 3; }
+    float highest() const { return m_band.locked() ? m_band.hi - kCell : kLane + kCell * 4; }
+    bool turnRound(Step& out, PlayerSample const& p, double until);
 
     Timeline m_line;
     Settings m_cfg;
@@ -82,6 +87,7 @@ private:
     bool m_armed = false, m_down = false, m_wasGround = true;
     double m_release = 0, m_portalAt = -1;
     Mode m_want = Mode::Cube;
+    Band m_band, m_nextBand;
     float m_lastSurface = kGround, m_landing = 0;
     bool m_hasLanding = false;
     int m_drop = 0, m_lastBeat = -1000000;
